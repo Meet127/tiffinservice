@@ -3,7 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Pencil, Plus, Search, Trash2 } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
+import { useApiData } from "@/lib/api/hooks";
+import { useActiveProviderBusiness } from "@/lib/provider/use-business";
+import { apiDelete, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader, StatusBadge } from "@/components/provider/shared";
 import { Badge } from "@/components/ui/badge";
@@ -13,17 +15,48 @@ import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/shared/empty-state";
 import { formatINR, cn } from "@/lib/utils";
 
+type PlanRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  durationDays: number;
+  mealsPerDay: number;
+  totalMeals: number;
+  price: string | number;
+  isActive: boolean;
+  isPublished: boolean;
+  mealTypes?: string[];
+  deliveryMode?: string;
+};
+
 export default function SubscriptionPlansPage() {
-  const { plans, deletePlan } = useProviderStore();
+  const { business } = useActiveProviderBusiness();
+  const { data: res, refetch } = useApiData<{ data: PlanRow[] }>(
+    business ? `/api/provider/businesses/${business.id}/subscription-plans` : null
+  );
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "inactive">("all");
 
+  const plans = res?.data ?? [];
   const filtered = plans.filter((p) => {
-    const matchSearch = p.name.toLowerCase().includes(search.toLowerCase()) || p.description.toLowerCase().includes(search.toLowerCase());
+    const matchSearch =
+      p.name.toLowerCase().includes(search.toLowerCase()) ||
+      (p.description ?? "").toLowerCase().includes(search.toLowerCase());
     const matchFilter = filter === "all" || (filter === "active" ? p.isActive : !p.isActive);
     return matchSearch && matchFilter;
   });
+
+  const handleDelete = async (plan: PlanRow) => {
+    if (!business) return;
+    try {
+      await apiDelete(`/api/provider/businesses/${business.id}/subscription-plans/${plan.id}`);
+      refetch();
+      toast(`"${plan.name}" deleted`, "info");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
+  };
 
   return (
     <div>
@@ -75,15 +108,15 @@ export default function SubscriptionPlansPage() {
                 </div>
                 <StatusBadge status={plan.isActive ? "active" : "expired"} />
               </div>
-              <p className="mb-3 line-clamp-2 text-sm text-zinc-500">{plan.description}</p>
+              <p className="mb-3 line-clamp-2 text-sm text-zinc-500">{plan.description ?? "No description"}</p>
               <div className="mb-3 flex flex-wrap gap-1.5">
-                {plan.mealTypes.map((t) => <Badge key={t} className="bg-muted text-zinc-600 capitalize">{t}</Badge>)}
-                {plan.fulfillment.map((f) => <Badge key={f} className="bg-brand-50 text-brand-700 capitalize">{f}</Badge>)}
+                {(plan.mealTypes ?? []).map((t) => <Badge key={t} className="bg-muted text-zinc-600 capitalize">{t.toLowerCase()}</Badge>)}
+                {plan.deliveryMode && <Badge className="bg-brand-50 text-brand-700 capitalize">{plan.deliveryMode.toLowerCase()}</Badge>}
               </div>
               <div className="mt-auto flex items-center justify-between border-t border-border pt-3">
                 <div>
-                  <p className="text-lg font-bold text-zinc-900">{formatINR(plan.price)}</p>
-                  <p className="text-xs text-zinc-400">{formatINR(plan.price / plan.totalMeals)}/meal</p>
+                  <p className="text-lg font-bold text-zinc-900">{formatINR(Number(plan.price))}</p>
+                  <p className="text-xs text-zinc-400">{plan.totalMeals > 0 ? `${formatINR(Number(plan.price) / plan.totalMeals)}/meal` : ""}</p>
                 </div>
                 <div className="flex gap-1.5">
                   <Link href={`/provider/subscription-plans/${plan.id}/edit`} className={buttonClasses({ variant: "outline", size: "sm" })}>
@@ -93,10 +126,7 @@ export default function SubscriptionPlansPage() {
                     size="sm"
                     variant="ghost"
                     className="text-red-500 hover:bg-red-50"
-                    onClick={() => {
-                      deletePlan(plan.id);
-                      toast(`"${plan.name}" deleted`, "info");
-                    }}
+                    onClick={() => handleDelete(plan)}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>

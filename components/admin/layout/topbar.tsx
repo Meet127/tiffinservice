@@ -16,8 +16,8 @@ import {
   User,
 } from "lucide-react";
 import { useToast } from "@/lib/store";
-import { cn } from "@/lib/utils";
-import { adminProfile } from "@/lib/admin/mock-data";
+import { useNotificationsApi, useSessionUser } from "@/lib/api/hooks";
+import { cn, formatDateTime } from "@/lib/utils";
 import { AdminSidebar } from "@/components/admin/layout/sidebar";
 import { Avatar } from "@/components/shared/avatar";
 
@@ -66,14 +66,19 @@ export function AdminTopbar({
   const pathname = usePathname();
   const router = useRouter();
   const { toast } = useToast();
+  const { user, logout: sessionLogout } = useSessionUser();
+  const { notifications, unreadCount, markAllRead, markRead } = useNotificationsApi("admin", { pageSize: 8 });
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
   const title = titleFor(pathname);
-  const unreadCount = 3;
+  const adminName = user?.name ?? "Admin";
+  const adminEmail = user?.email ?? "";
+  const adminRole = user?.adminProfile?.role?.name ?? user?.roles?.[0]?.role ?? "ADMIN";
 
-  const logout = () => {
-    toast("Logged out (mock)", "info");
+  const logout = async () => {
+    await sessionLogout("admin");
+    toast("Logged out", "info");
     router.push("/admin/login");
   };
 
@@ -133,22 +138,32 @@ export function AdminTopbar({
             <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-border bg-white shadow-lg">
               <div className="flex items-center justify-between border-b border-border px-4 py-3">
                 <p className="text-sm font-semibold text-zinc-900">Notifications</p>
-                <button className="flex items-center gap-1 text-xs text-brand-600 hover:underline" onClick={() => { setNotifOpen(false); }}>
+                <button
+                  className="flex items-center gap-1 text-xs text-brand-600 hover:underline"
+                  onClick={() => { markAllRead().catch(() => {}); }}
+                >
                   <CheckCheck className="h-3.5 w-3.5" /> Mark all read
                 </button>
               </div>
               <div className="max-h-72 overflow-y-auto">
-                {[
-                  { title: "New provider application", body: "Suresh Kitchen applied for onboarding", time: "10m ago" },
-                  { title: "Payout request", body: "Punjabi Da Dhaba requested ₹48,250 payout", time: "1h ago" },
-                  { title: "Complaint escalated", body: "High-priority complaint #CMP-1001", time: "3h ago" },
-                ].map((n, i) => (
-                  <div key={i} className="border-b border-border px-4 py-3 last:border-0 hover:bg-muted/50">
-                    <p className="text-sm font-medium text-zinc-800">{n.title}</p>
-                    <p className="mt-0.5 text-xs text-zinc-500">{n.body}</p>
-                    <p className="mt-1 text-[10px] text-zinc-400">{n.time}</p>
-                  </div>
-                ))}
+                {notifications.length === 0 ? (
+                  <p className="px-4 py-6 text-center text-xs text-zinc-500">No notifications yet.</p>
+                ) : (
+                  notifications.slice(0, 8).map((n) => (
+                    <button
+                      key={n.id}
+                      onClick={() => { if (!n.readAt) markRead(n.id).catch(() => {}); setNotifOpen(false); router.push("/admin/notifications"); }}
+                      className={cn(
+                        "block w-full border-b border-border px-4 py-3 text-left last:border-0 hover:bg-muted/50",
+                        !n.readAt && "bg-brand-50/40"
+                      )}
+                    >
+                      <p className="text-sm font-medium text-zinc-800">{n.title}</p>
+                      <p className="mt-0.5 text-xs text-zinc-500">{n.body}</p>
+                      <p className="mt-1 text-[10px] text-zinc-400">{formatDateTime(n.createdAt)}</p>
+                    </button>
+                  ))
+                )}
               </div>
               <Link href="/admin/notifications" onClick={() => setNotifOpen(false)} className="block border-t border-border px-4 py-2.5 text-center text-xs font-medium text-brand-600 hover:bg-muted/50">
                 View all notifications
@@ -164,10 +179,10 @@ export function AdminTopbar({
           onClick={() => setProfileOpen(!profileOpen)}
           className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted"
         >
-          <Avatar name={adminProfile.name} size="sm" />
+          <Avatar name={adminName} size="sm" />
           <div className="hidden text-left sm:block">
-            <p className="text-sm font-medium leading-tight text-zinc-900">{adminProfile.name}</p>
-            <p className="text-[10px] capitalize leading-tight text-zinc-400">{adminProfile.role.replace("_", " ")}</p>
+            <p className="text-sm font-medium leading-tight text-zinc-900">{adminName}</p>
+            <p className="text-[10px] capitalize leading-tight text-zinc-400">{adminRole.replace("_", " ").toLowerCase()}</p>
           </div>
           <ChevronDown className="h-4 w-4 text-zinc-400" />
         </button>
@@ -176,8 +191,8 @@ export function AdminTopbar({
             <div className="fixed inset-0 z-40" onClick={() => setProfileOpen(false)} />
             <div className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-border bg-white py-1 shadow-lg">
               <div className="border-b border-border px-4 py-3">
-                <p className="text-sm font-semibold text-zinc-900">{adminProfile.name}</p>
-                <p className="text-xs text-zinc-500">{adminProfile.email}</p>
+                <p className="text-sm font-semibold text-zinc-900">{adminName}</p>
+                <p className="text-xs text-zinc-500">{adminEmail}</p>
               </div>
               <Link href="/admin/profile" onClick={() => setProfileOpen(false)} className="flex items-center gap-2 px-4 py-2.5 text-sm text-zinc-700 hover:bg-muted">
                 <User className="h-4 w-4" /> My profile

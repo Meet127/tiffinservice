@@ -1,11 +1,10 @@
 "use client";
 
-import { useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Mail, MapPin, Phone, Save, Star, StickyNote } from "lucide-react";
-import { getAdminProvider } from "@/lib/admin/mock-data";
-import { useAdminStore } from "@/lib/admin/store";
+import { ArrowLeft, Mail, MapPin, Phone, Star } from "lucide-react";
+import { useApiData } from "@/lib/api/hooks";
+import { apiPatch, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader, AdminStatusBadge, Table, Td } from "@/components/admin/shared";
 import { FoodImage } from "@/components/shared/food-image";
@@ -13,16 +12,38 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/shared/empty-state";
-import { Textarea } from "@/components/ui/input";
-import { formatINR, formatDayLabel } from "@/lib/utils";
+import { formatDayLabel } from "@/lib/utils";
+
+type AdminProviderDetail = {
+  id: string;
+  businessName: string;
+  businessType: string;
+  description: string | null;
+  addressLine1: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+  phone: string | null;
+  coverImageUrl: string | null;
+  status: string;
+  ratingAverage: string | number | null;
+  totalReviews: number;
+  createdAt: string;
+  providerProfile?: {
+    displayName?: string | null;
+    user?: { name?: string | null; email?: string | null; phone?: string | null } | null;
+  } | null;
+  verification?: { status: string } | null;
+  serviceAreas?: Array<{ id: string; location: { name: string } }>;
+  _count?: { foodItems?: number; orders?: number; subscriptions?: number; reviews?: number };
+};
 
 export default function AdminProviderDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { providers, orders, subscriptions, reviews, payouts, setProviderStatus, setProviderVerification, updateProviderNotes } = useAdminStore();
   const { toast } = useToast();
-  const provider = providers.find((p) => p.id === id) ?? getAdminProvider(id);
-  const [notes, setNotes] = useState(provider?.adminNotes ?? "");
+  const { data: provider, loading, refetch } = useApiData<AdminProviderDetail>(`/api/admin/providers/${id}`);
 
+  if (loading) return <p className="py-10 text-center text-sm text-zinc-500">Loading provider...</p>;
   if (!provider) {
     return (
       <EmptyState
@@ -32,11 +53,24 @@ export default function AdminProviderDetailPage() {
     );
   }
 
-  const providerOrders = orders.filter((o) => o.providerId === provider.id);
-  const providerSubs = subscriptions.filter((s) => s.providerId === provider.id);
-  const providerReviews = reviews.filter((r) => r.providerName === provider.businessName);
-  const providerPayouts = payouts.filter((p) => p.providerId === provider.id);
-  const earnings = providerOrders.filter((o) => o.status === "delivered").reduce((s, o) => s + o.providerEarning, 0);
+  const owner = provider.providerProfile?.displayName ?? provider.providerProfile?.user?.name ?? "Provider";
+  const email = provider.providerProfile?.user?.email ?? "—";
+  const phone = provider.phone ?? provider.providerProfile?.user?.phone ?? "—";
+  const st = provider.status.toUpperCase();
+  const isSuspended = st === "SUSPENDED";
+  const statusBadge = st === "ACTIVE" ? "approved" : st.toLowerCase();
+  const verBadge = (provider.verification?.status ?? "UNSUBMITTED").toLowerCase();
+
+  const toggleStatus = async () => {
+    const next = isSuspended ? "ACTIVE" : "SUSPENDED";
+    try {
+      await apiPatch(`/api/admin/providers/${provider.id}`, { status: next });
+      refetch();
+      toast(`Provider ${next === "ACTIVE" ? "activated" : "suspended"}`, "success");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
+  };
 
   return (
     <div>
@@ -46,138 +80,69 @@ export default function AdminProviderDetailPage() {
 
       <PageHeader
         title={provider.businessName}
-        subtitle={`${provider.ownerName} · Registered ${formatDayLabel(provider.registeredAt)}`}
+        subtitle={`${owner} · Registered ${formatDayLabel(provider.createdAt.slice(0, 10))}`}
         actions={
           <div className="flex items-center gap-2">
-            <AdminStatusBadge status={provider.status} className="px-3 py-1 text-sm" />
-            <AdminStatusBadge status={provider.verification} className="px-3 py-1 text-sm" />
+            <AdminStatusBadge status={statusBadge} className="px-3 py-1 text-sm" />
+            <AdminStatusBadge status={verBadge === "approved" ? "verified" : verBadge} className="px-3 py-1 text-sm" />
           </div>
         }
       />
 
       <div className="mb-5 flex flex-wrap gap-2">
-        {provider.status === "approved" ? (
-          <Button size="sm" variant="outline" className="border-red-200 text-red-600 hover:bg-red-50" onClick={() => { setProviderStatus(provider.id, "suspended"); toast("Provider suspended", "info"); }}>
-            Suspend provider
-          </Button>
-        ) : provider.status === "suspended" || provider.status === "pending" ? (
-          <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={() => { setProviderStatus(provider.id, "approved"); toast("Provider activated", "success"); }}>
-            Activate provider
-          </Button>
-        ) : null}
-        {provider.verification !== "verified" && (
-          <Button size="sm" variant="outline" onClick={() => { setProviderVerification(provider.id, "verified"); toast("Verification approved", "success"); }}>
-            Approve verification
-          </Button>
+        {isSuspended ? (
+          <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={toggleStatus}>Activate provider</Button>
+        ) : (
+          <Button size="sm" variant="outline" className="border-red-200 text-red-600 hover:bg-red-50" onClick={toggleStatus}>Suspend provider</Button>
         )}
+        <Link href="/admin/provider-verification" className={buttonClasses({ size: "sm", variant: "outline" })}>
+          Review verification
+        </Link>
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="space-y-5">
           <Card className="overflow-hidden">
-            <FoodImage src={provider.coverImage} alt={provider.businessName} width={400} height={160} className="h-36 w-full object-cover" />
+            <FoodImage src={provider.coverImageUrl ?? ""} alt={provider.businessName} width={400} height={160} className="h-36 w-full object-cover" />
             <div className="p-5">
               <div className="flex items-center gap-1 text-sm font-medium text-zinc-800">
-                <Star className="h-4 w-4 fill-amber-400 text-amber-400" /> {provider.rating.toFixed(1)} rating
+                <Star className="h-4 w-4 fill-amber-400 text-amber-400" /> {Number(provider.ratingAverage ?? 0).toFixed(1)} rating ({provider.totalReviews} reviews)
               </div>
-              <p className="mt-2 text-sm text-zinc-600">{provider.cuisines.join(" · ")}</p>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {provider.foodCategories.map((c) => <Badge key={c} className="bg-muted text-zinc-600">{c}</Badge>)}
-              </div>
+              <p className="mt-2 text-sm text-zinc-600">{provider.description ?? provider.businessType.replace("_", " ")}</p>
             </div>
           </Card>
 
           <Card className="p-5">
             <h2 className="mb-3 font-semibold text-zinc-900">Contact & location</h2>
             <div className="space-y-2 text-sm">
-              <p className="flex items-center gap-2 text-zinc-600"><Mail className="h-4 w-4 text-zinc-400" /> {provider.email}</p>
-              <p className="flex items-center gap-2 text-zinc-600"><Phone className="h-4 w-4 text-zinc-400" /> {provider.phone}</p>
-              <p className="flex items-start gap-2 text-zinc-600"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" /> {provider.address}, {provider.area}, {provider.city} {provider.pincode}</p>
+              <p className="flex items-center gap-2 text-zinc-600"><Mail className="h-4 w-4 text-zinc-400" /> {email}</p>
+              <p className="flex items-center gap-2 text-zinc-600"><Phone className="h-4 w-4 text-zinc-400" /> {phone}</p>
+              <p className="flex items-start gap-2 text-zinc-600">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+                {[provider.addressLine1, provider.city, provider.state, provider.pincode].filter(Boolean).join(", ") || "—"}
+              </p>
             </div>
-            <div className="mt-3 border-t border-border pt-3">
-              <p className="mb-1.5 text-xs font-semibold uppercase text-zinc-500">Service areas</p>
-              <div className="flex flex-wrap gap-1.5">
-                {provider.serviceAreas.map((a) => <Badge key={a} className="bg-brand-50 text-brand-700">{a}</Badge>)}
+            {(provider.serviceAreas?.length ?? 0) > 0 && (
+              <div className="mt-3 border-t border-border pt-3">
+                <p className="mb-1.5 text-xs font-semibold uppercase text-zinc-500">Service areas</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {provider.serviceAreas!.map((a) => <Badge key={a.id} className="bg-brand-50 text-brand-700">{a.location.name}</Badge>)}
+                </div>
               </div>
-            </div>
-          </Card>
-
-          <Card className="p-5">
-            <h2 className="mb-3 font-semibold text-zinc-900">Earnings summary</h2>
-            <dl className="space-y-2 text-sm">
-              <div className="flex justify-between"><dt className="text-zinc-500">Total orders</dt><dd className="font-medium">{provider.totalOrders}</dd></div>
-              <div className="flex justify-between"><dt className="text-zinc-500">Gross earnings</dt><dd className="font-medium">{formatINR(provider.totalEarnings)}</dd></div>
-              <div className="flex justify-between"><dt className="text-zinc-500">Delivered earnings</dt><dd className="font-medium">{formatINR(earnings)}</dd></div>
-              <div className="flex justify-between"><dt className="text-zinc-500">Payouts</dt><dd className="font-medium">{providerPayouts.length} transactions</dd></div>
-            </dl>
-          </Card>
-
-          <Card className="p-5">
-            <h2 className="mb-2 flex items-center gap-2 font-semibold text-zinc-900">
-              <StickyNote className="h-4 w-4" /> Admin notes
-            </h2>
-            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-24" placeholder="Internal notes..." />
-            <Button size="sm" className="mt-3" onClick={() => { updateProviderNotes(provider.id, notes); toast("Notes saved", "success"); }}>
-              <Save className="h-3.5 w-3.5" /> Save notes
-            </Button>
+            )}
           </Card>
         </div>
 
         <div className="space-y-5 lg:col-span-2">
           <Card className="p-5">
-            <h2 className="mb-4 font-semibold text-zinc-900">Order history ({providerOrders.length})</h2>
-            {providerOrders.length === 0 ? <p className="text-sm text-zinc-400">No orders.</p> : (
-              <Table head={["Order", "Customer", "Date", "Total", "Earning", "Status"]}>
-                {providerOrders.slice(0, 8).map((o) => (
-                  <tr key={o.id} className="hover:bg-muted/40">
-                    <Td className="font-mono text-xs">
-                      <Link href={`/admin/orders/${o.id}`} className="text-brand-600 hover:underline">{o.orderNumber}</Link>
-                    </Td>
-                    <Td>{o.customerName}</Td>
-                    <Td className="text-zinc-500">{formatDayLabel(o.scheduledDate)}</Td>
-                    <Td className="font-medium">{formatINR(o.total)}</Td>
-                    <Td className="text-emerald-600">{formatINR(o.providerEarning)}</Td>
-                    <Td><AdminStatusBadge status={o.status} /></Td>
-                  </tr>
-                ))}
-              </Table>
-            )}
-          </Card>
-
-          <Card className="p-5">
-            <h2 className="mb-4 font-semibold text-zinc-900">Subscriptions ({providerSubs.length})</h2>
-            {providerSubs.length === 0 ? <p className="text-sm text-zinc-400">No subscriptions.</p> : (
-              <div className="space-y-2">
-                {providerSubs.map((s) => (
-                  <Link key={s.id} href={`/admin/subscriptions/${s.id}`} className="flex items-center justify-between rounded-lg border border-border p-3 hover:border-zinc-300">
-                    <div>
-                      <p className="text-sm font-medium text-zinc-800">{s.planName} · {s.customerName}</p>
-                      <p className="text-xs text-zinc-400">{formatDayLabel(s.startDate)} → {formatDayLabel(s.endDate)}</p>
-                    </div>
-                    <AdminStatusBadge status={s.status} />
-                  </Link>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          <Card className="p-5">
-            <h2 className="mb-4 font-semibold text-zinc-900">Reviews ({providerReviews.length})</h2>
-            {providerReviews.length === 0 ? <p className="text-sm text-zinc-400">No reviews.</p> : (
-              <div className="space-y-3">
-                {providerReviews.map((r) => (
-                  <div key={r.id} className="rounded-lg border border-border p-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-zinc-800">{r.customerName}</span>
-                      <span className="text-amber-500">{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)}</span>
-                      <AdminStatusBadge status={r.status} />
-                    </div>
-                    <p className="mt-1 text-sm text-zinc-600">{r.text}</p>
-                    <p className="mt-1 text-xs text-zinc-400">{r.foodItem} · {formatDayLabel(r.date)}</p>
-                  </div>
-                ))}
-              </div>
-            )}
+            <h2 className="mb-3 font-semibold text-zinc-900">Platform summary</h2>
+            <Table head={["Metric", "Value"]}>
+              <tr><Td className="text-zinc-500">Food items</Td><Td className="font-medium">{provider._count?.foodItems ?? 0}</Td></tr>
+              <tr><Td className="text-zinc-500">Orders</Td><Td className="font-medium">{provider._count?.orders ?? 0}</Td></tr>
+              <tr><Td className="text-zinc-500">Subscriptions</Td><Td className="font-medium">{provider._count?.subscriptions ?? 0}</Td></tr>
+              <tr><Td className="text-zinc-500">Reviews</Td><Td className="font-medium">{provider._count?.reviews ?? provider.totalReviews ?? 0}</Td></tr>
+              <tr><Td className="text-zinc-500">Earnings / payouts</Td><Td className="text-zinc-400">Pending (payment gateway not configured)</Td></tr>
+            </Table>
           </Card>
         </div>
       </div>

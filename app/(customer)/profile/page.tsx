@@ -1,52 +1,113 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bell, CreditCard, HelpCircle, Home, LogOut, Mail, MapPin, Phone, Plus, Shield, Store, Trash2, User } from "lucide-react";
+import { Bell, Camera, CreditCard, HelpCircle, Home, LogOut, Mail, MapPin, Phone, Plus, Shield, Store, Trash2, User } from "lucide-react";
+import { apiDelete, apiGet, apiPatch, apiPost, apiUpload, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import type { Address } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 
-const initialAddresses: Address[] = [
-  { id: "a1", label: "Home", line1: "201, Sunshine Heights", line2: "Near ORN Hotel", city: "Ahmedabad", state: "Gujarat", pincode: "380015", phone: "9876543210" },
-  { id: "a2", label: "Office", line1: "WeWork, CG Road", line2: "3rd Floor", city: "Ahmedabad", state: "Gujarat", pincode: "380009", phone: "9876543210" },
-];
+type ProfileApiResponse = {
+  account: { id: string; name: string; email: string | null; phone: string | null; avatarUrl: string | null };
+};
 
 const labelIcon = { Home, Store, MapPin } as const;
 
 export default function ProfilePage() {
   const router = useRouter();
   const { toast } = useToast();
-  const [name, setName] = useState("Meet Patel");
-  const [email, setEmail] = useState("meet.patel@example.com");
-  const [phone, setPhone] = useState("9876543210");
-  const [addresses, setAddresses] = useState<Address[]>(initialAddresses);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [addresses, setAddresses] = useState<Address[]>([]);
   const [addingAddress, setAddingAddress] = useState(false);
-  const [newAddr, setNewAddr] = useState({ label: "Home", line1: "", line2: "", city: "Ahmedabad", state: "Gujarat", pincode: "", phone: "9876543210" });
+  const [newAddr, setNewAddr] = useState({ label: "Home", line1: "", line2: "", city: "Ahmedabad", state: "Gujarat", pincode: "", phone: "" });
   const [notifEmail, setNotifEmail] = useState(true);
   const [notifSms, setNotifSms] = useState(true);
   const [notifPush, setNotifPush] = useState(false);
 
-  const saveProfile = () => {
-    toast("Profile updated");
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const [pRes, aRes] = await Promise.all([
+          apiGet<ProfileApiResponse>("/api/customer/profile"),
+          apiGet<{ data: Address[] }>("/api/customer/addresses"),
+        ]);
+        if (!active) return;
+        setName(pRes.account.name ?? "");
+        setEmail(pRes.account.email ?? "");
+        setPhone(pRes.account.phone ?? "");
+        setAvatarUrl(pRes.account.avatarUrl ?? null);
+        setAddresses(aRes.data ?? []);
+        setNewAddr((prev) => ({ ...prev, phone: pRes.account.phone ?? "" }));
+      } catch (err) {
+        if (active) toast(getErrorMessage(err, "Failed to load profile"), "error");
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [toast]);
+
+  const saveProfile = async () => {
+    try {
+      const updated = await apiPatch<ProfileApiResponse>("/api/customer/profile", {
+        name: name.trim(),
+        phone: phone.trim() || null,
+      });
+      setName(updated.account.name);
+      setPhone(updated.account.phone ?? "");
+      toast("Profile updated");
+    } catch (err) {
+      toast(getErrorMessage(err, "Failed to update profile"), "error");
+    }
   };
 
-  const addAddress = () => {
-    if (!newAddr.line1.trim()) {
-      toast("Please enter a street address", "error");
+  const uploadAvatar = async (file: File) => {
+    setUploadingAvatar(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiUpload<{ avatarUrl: string | null }>("/api/customer/profile/avatar", fd);
+      setAvatarUrl(res.avatarUrl);
+      toast("Profile photo updated");
+    } catch (err) {
+      toast(getErrorMessage(err, "Failed to upload photo"), "error");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const addAddress = async () => {
+    if (!newAddr.line1.trim() || !newAddr.pincode.trim()) {
+      toast("Please enter a street address and pincode", "error");
       return;
     }
-    setAddresses((a) => [...a, { ...newAddr, id: `a-${Date.now()}` }]);
-    setAddingAddress(false);
-    setNewAddr({ label: "Home", line1: "", line2: "", city: "Ahmedabad", state: "Gujarat", pincode: "", phone: "9876543210" });
-    toast("Address added");
+    try {
+      const created = await apiPost<Address>("/api/customer/addresses", newAddr);
+      setAddresses((a) => [...a, created]);
+      setAddingAddress(false);
+      setNewAddr({ label: "Home", line1: "", line2: "", city: "Ahmedabad", state: "Gujarat", pincode: "", phone });
+      toast("Address added");
+    } catch (err) {
+      toast(getErrorMessage(err, "Failed to add address"), "error");
+    }
   };
 
-  const removeAddress = (id: string) => {
-    setAddresses((a) => a.filter((x) => x.id !== id));
-    toast("Address removed", "info");
+  const removeAddress = async (id: string) => {
+    try {
+      await apiDelete(`/api/customer/addresses/${id}`);
+      setAddresses((a) => a.filter((x) => x.id !== id));
+      toast("Address removed", "info");
+    } catch (err) {
+      toast(getErrorMessage(err, "Failed to remove address"), "error");
+    }
   };
 
   return (
@@ -59,6 +120,30 @@ export default function ProfilePage() {
           <h2 className="flex items-center gap-2 font-semibold text-zinc-900">
             <User className="h-4 w-4 text-brand-500" /> Personal information
           </h2>
+          <div className="mt-4 flex items-center gap-3">
+            <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border border-border bg-brand-50 text-brand-600">
+              {avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" />
+              ) : (
+                <User className="h-5 w-5" />
+              )}
+            </div>
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) uploadAvatar(f);
+                e.target.value = "";
+              }}
+            />
+            <Button size="sm" variant="outline" disabled={uploadingAvatar} onClick={() => avatarInputRef.current?.click()}>
+              <Camera className="h-4 w-4" /> {uploadingAvatar ? "Uploading..." : "Change photo"}
+            </Button>
+          </div>
           <div className="mt-4 space-y-4">
             <div>
               <Label>Full name</Label>
@@ -193,9 +278,15 @@ export default function ProfilePage() {
         <Button
           variant="outline"
           className="w-full border-red-200 text-red-600 hover:bg-red-50"
-          onClick={() => {
-            toast("Logged out (demo)", "info");
-            router.push("/");
+          onClick={async () => {
+            try {
+              await apiPost("/api/auth/customer/logout");
+              toast("Logged out", "info");
+              router.push("/login");
+              router.refresh();
+            } catch (err) {
+              toast(getErrorMessage(err, "Logout failed"), "error");
+            }
           }}
         >
           <LogOut className="h-4 w-4" /> Log out

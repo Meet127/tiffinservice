@@ -2,53 +2,95 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useState } from "react";
 import { Bike, Check, Clock, MapPin, Phone, Store, UtensilsCrossed } from "lucide-react";
-import { useOrders, useToast } from "@/lib/store";
-import { providers } from "@/lib/mock-data";
+import { apiPost, getErrorMessage } from "@/lib/api/client";
+import { useApiData } from "@/lib/api/hooks";
+import { useToast } from "@/lib/store";
 import { formatDate, formatDateTime, formatINR } from "@/lib/utils";
-import type { OrderStatus } from "@/types";
 import { Card } from "@/components/ui/card";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { FoodImage } from "@/components/shared/food-image";
 import { cn } from "@/lib/utils";
 
-const flow: OrderStatus[] = ["confirmed", "preparing", "ready", "out_for_delivery", "delivered"];
+type ApiOrderDetail = {
+  id: string;
+  orderNumber: string;
+  status: string;
+  fulfillment: "DELIVERY" | "PICKUP";
+  serviceDate: string;
+  serviceTime: string | null;
+  subtotal: string | number;
+  deliveryFee: string | number;
+  tax: string | number;
+  discountAmount: string | number;
+  total: string | number;
+  cancellationReason: string | null;
+  estimatedReadyAt: string | null;
+  placedAt: string;
+  providerBusiness: { id: string; slug: string; businessName: string; phone: string | null; city: string | null; addressLine1: string | null; coverImageUrl?: string | null };
+  addressSnapshot: { line1?: string; line2?: string | null; city?: string; pincode?: string } | null;
+  items: Array<{ id: string; name: string; unitPrice: string | number; quantity: number; imageUrl: string | null }>;
+  payments: Array<{ status: string; method: string }>;
+};
 
-const statusLabel: Record<OrderStatus, string> = {
-  confirmed: "Order confirmed",
-  preparing: "Being prepared",
-  ready: "Ready for pickup",
-  out_for_delivery: "Out for delivery",
-  delivered: "Delivered",
-  cancelled: "Cancelled",
+const flow = ["PLACED", "CONFIRMED", "PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED"];
+const cancellable = new Set(["PLACED", "CONFIRMED", "PREPARING"]);
+
+const statusLabel: Record<string, string> = {
+  PLACED: "Order placed",
+  CONFIRMED: "Order confirmed",
+  PREPARING: "Being prepared",
+  READY: "Ready for pickup",
+  OUT_FOR_DELIVERY: "Out for delivery",
+  DELIVERED: "Delivered",
+  CANCELLED: "Cancelled",
+  REFUNDED: "Refunded",
 };
 
 export default function OrderDetailsPage() {
   const { id } = useParams<{ id: string }>();
-  const { orders, updateOrderStatus } = useOrders();
   const { toast } = useToast();
-  const order = orders.find((o) => o.id === id);
+  const [cancelling, setCancelling] = useState(false);
+  const { data: order, loading, error, refetch } = useApiData<ApiOrderDetail>(
+    id ? `/api/customer/orders/${encodeURIComponent(id)}` : null
+  );
 
-  if (!order) {
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <Card className="h-64 animate-pulse bg-muted/40 p-5" />
+      </div>
+    );
+  }
+
+  if (error || !order) {
     return (
       <div className="mx-auto max-w-lg px-4 py-20 text-center">
         <h1 className="text-xl font-bold text-zinc-900">Order not found</h1>
-        <p className="mt-2 text-sm text-zinc-500">This order may have been removed.</p>
+        <p className="mt-2 text-sm text-zinc-500">{error?.message ?? "This order may have been removed."}</p>
         <Link href="/orders" className={buttonClasses({ className: "mt-4" })}>Back to orders</Link>
       </div>
     );
   }
 
-  const provider = providers.find((p) => p.id === order.providerId);
-  const isDelivery = order.fulfillment === "delivery";
+  const isDelivery = order.fulfillment === "DELIVERY";
   const currentIdx = flow.indexOf(order.status);
-  const isCancelled = order.status === "cancelled";
+  const isCancelled = order.status === "CANCELLED" || order.status === "REFUNDED";
+  const paymentLabel = order.payments?.[0]?.status ?? "Unpaid / Pending";
 
-  const simulateNext = () => {
-    const next = flow[currentIdx + 1];
-    if (next) {
-      updateOrderStatus(order.id, next);
-      toast(`Order status updated to ${statusLabel[next]}`);
+  const cancelOrder = async () => {
+    const reason = window.prompt("Reason for cancelling this order:");
+    if (!reason?.trim()) return;
+    setCancelling(true);
+    try {
+      await apiPost(`/api/customer/orders/${encodeURIComponent(order.orderNumber)}/cancel`, { reason: reason.trim() });
+      toast("Order cancelled", "info");
+      refetch();
+    } catch (err) {
+      toast(getErrorMessage(err, "Could not cancel order"), "error");
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -58,15 +100,15 @@ export default function OrderDetailsPage() {
         <div>
           <Link href="/orders" className="text-sm text-zinc-500 hover:text-brand-600">← My orders</Link>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900">
-            Order #{order.id.toUpperCase()}
+            Order #{order.orderNumber}
           </h1>
           <p className="mt-0.5 text-sm text-zinc-500">
-            Placed {formatDateTime(order.placedAt)} · {order.paymentMethod}
+            Placed {formatDateTime(order.placedAt)} · {paymentLabel}
           </p>
         </div>
-        {!isCancelled && currentIdx < flow.length - 1 && (
-          <Button variant="outline" size="sm" onClick={simulateNext}>
-            Simulate next status
+        {cancellable.has(order.status) && (
+          <Button variant="outline" size="sm" disabled={cancelling} onClick={cancelOrder}>
+            {cancelling ? "Cancelling..." : "Cancel order"}
           </Button>
         )}
       </div>
@@ -79,7 +121,7 @@ export default function OrderDetailsPage() {
               <h2 className="font-semibold text-zinc-900">Order status</h2>
               <div className="mt-4">
                 {flow.map((s, i) => {
-                  const done = i <= currentIdx;
+                  const done = currentIdx >= 0 && i <= currentIdx;
                   const isCurrent = i === currentIdx;
                   return (
                     <div key={s} className="flex gap-3">
@@ -100,8 +142,8 @@ export default function OrderDetailsPage() {
                         <p className={cn("text-sm font-medium", isCurrent ? "text-brand-600" : done ? "text-zinc-900" : "text-zinc-400")}>
                           {statusLabel[s]}
                         </p>
-                        {isCurrent && (
-                          <p className="text-xs text-zinc-500">Expected {formatDateTime(order.estimatedReady ?? `${order.scheduledDate}T${order.scheduledTime}`)}</p>
+                        {isCurrent && order.estimatedReadyAt && (
+                          <p className="text-xs text-zinc-500">Expected {formatDateTime(order.estimatedReadyAt)}</p>
                         )}
                       </div>
                     </div>
@@ -111,7 +153,8 @@ export default function OrderDetailsPage() {
             </Card>
           ) : (
             <Card className="border-red-200 bg-red-50 p-5">
-              <p className="font-semibold text-red-700">This order was cancelled.</p>
+              <p className="font-semibold text-red-700">This order was {order.status.toLowerCase()}.</p>
+              {order.cancellationReason && <p className="mt-1 text-sm text-red-600">{order.cancellationReason}</p>}
             </Card>
           )}
 
@@ -120,13 +163,13 @@ export default function OrderDetailsPage() {
             <h2 className="font-semibold text-zinc-900">Items ordered</h2>
             <div className="mt-3 divide-y divide-border">
               {order.items.map((item) => (
-                <div key={item.foodId} className="flex items-center gap-3 py-3">
-                  <FoodImage src={item.image} alt={item.name} width={48} height={48} className="h-12 w-12 rounded-lg" />
+                <div key={item.id} className="flex items-center gap-3 py-3">
+                  <FoodImage src={item.imageUrl || ""} alt={item.name} width={48} height={48} className="h-12 w-12 rounded-lg" />
                   <div className="flex-1">
                     <p className="text-sm font-medium text-zinc-900">{item.name}</p>
-                    <p className="text-xs text-zinc-500">Qty {item.quantity} · {formatINR(item.price)} each</p>
+                    <p className="text-xs text-zinc-500">Qty {item.quantity} · {formatINR(Number(item.unitPrice))} each</p>
                   </div>
-                  <span className="text-sm font-semibold text-zinc-900">{formatINR(item.price * item.quantity)}</span>
+                  <span className="text-sm font-semibold text-zinc-900">{formatINR(Number(item.unitPrice) * item.quantity)}</span>
                 </div>
               ))}
             </div>
@@ -138,12 +181,12 @@ export default function OrderDetailsPage() {
           <Card className="p-5">
             <h2 className="font-semibold text-zinc-900">Provider</h2>
             <div className="mt-3 flex items-center gap-3">
-              <FoodImage src={order.providerImage} alt={order.providerName} width={56} height={56} className="h-14 w-14 rounded-xl" />
+              <FoodImage src={order.providerBusiness.coverImageUrl || ""} alt={order.providerBusiness.businessName} width={56} height={56} className="h-14 w-14 rounded-xl" />
               <div>
-                <Link href={`/providers/${order.providerSlug}`} className="text-sm font-semibold text-zinc-900 hover:text-brand-600">
-                  {order.providerName}
+                <Link href={`/providers/${order.providerBusiness.slug}`} className="text-sm font-semibold text-zinc-900 hover:text-brand-600">
+                  {order.providerBusiness.businessName}
                 </Link>
-                <p className="text-xs text-zinc-500">{provider?.phone}</p>
+                {order.providerBusiness.phone && <p className="text-xs text-zinc-500">{order.providerBusiness.phone}</p>}
               </div>
             </div>
           </Card>
@@ -153,42 +196,47 @@ export default function OrderDetailsPage() {
             <div className="mt-3 space-y-2 text-sm text-zinc-600">
               <p className="flex items-center gap-2">
                 {isDelivery ? <Bike className="h-4 w-4 text-brand-500" /> : <Store className="h-4 w-4 text-brand-500" />}
-                {formatDate(order.scheduledDate)} at {order.scheduledTime}
+                {formatDate(order.serviceDate)}{order.serviceTime ? ` at ${order.serviceTime}` : ""}
               </p>
-              {isDelivery && order.address ? (
+              {isDelivery && order.addressSnapshot ? (
                 <p className="flex items-start gap-2">
                   <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
                   <span>
-                    {order.address.line1}{order.address.line2 ? `, ${order.address.line2}` : ""},
-                    {" "}{order.address.city} {order.address.pincode}
+                    {order.addressSnapshot.line1}{order.addressSnapshot.line2 ? `, ${order.addressSnapshot.line2}` : ""},
+                    {" "}{order.addressSnapshot.city} {order.addressSnapshot.pincode}
                   </span>
                 </p>
               ) : (
                 <p className="flex items-center gap-2">
                   <Store className="h-4 w-4 text-brand-500" />
-                  {provider ? `${provider.name}, ${provider.location}` : ""}
+                  {order.providerBusiness.businessName}{order.providerBusiness.city ? `, ${order.providerBusiness.city}` : ""}
                 </p>
               )}
-              {provider && (
+              {order.providerBusiness.phone && (
                 <p className="flex items-center gap-2">
-                  <Phone className="h-4 w-4 text-brand-500" /> {provider.phone}
+                  <Phone className="h-4 w-4 text-brand-500" /> {order.providerBusiness.phone}
                 </p>
               )}
-              <p className="flex items-center gap-2">
-                <UtensilsCrossed className="h-4 w-4 text-brand-500" />
-                Est. {isDelivery ? "delivery" : "ready"}: {formatDateTime(order.estimatedReady ?? `${order.scheduledDate}T${order.scheduledTime}`)}
-              </p>
+              {order.estimatedReadyAt && (
+                <p className="flex items-center gap-2">
+                  <UtensilsCrossed className="h-4 w-4 text-brand-500" />
+                  Est. {isDelivery ? "delivery" : "ready"}: {formatDateTime(order.estimatedReadyAt)}
+                </p>
+              )}
             </div>
           </Card>
 
           <Card className="p-5">
             <h2 className="font-semibold text-zinc-900">Payment</h2>
             <div className="mt-3 space-y-1.5 text-sm">
-              <div className="flex justify-between text-zinc-600"><span>Items</span><span>{formatINR(order.subtotal)}</span></div>
-              <div className="flex justify-between text-zinc-600"><span>Delivery/Pickup</span><span>{order.deliveryFee === 0 ? "Free" : formatINR(order.deliveryFee)}</span></div>
-              <div className="flex justify-between text-zinc-600"><span>Taxes</span><span>{formatINR(order.tax)}</span></div>
-              <div className="flex justify-between border-t border-border pt-2 font-bold text-zinc-900"><span>Total</span><span>{formatINR(order.total)}</span></div>
-              <p className="pt-1 text-xs text-zinc-400">Paid via {order.paymentMethod}</p>
+              <div className="flex justify-between text-zinc-600"><span>Items</span><span>{formatINR(Number(order.subtotal))}</span></div>
+              <div className="flex justify-between text-zinc-600"><span>Delivery/Pickup</span><span>{Number(order.deliveryFee) === 0 ? "Free" : formatINR(Number(order.deliveryFee))}</span></div>
+              <div className="flex justify-between text-zinc-600"><span>Taxes</span><span>{formatINR(Number(order.tax))}</span></div>
+              {Number(order.discountAmount) > 0 && (
+                <div className="flex justify-between text-emerald-600"><span>Discount</span><span>-{formatINR(Number(order.discountAmount))}</span></div>
+              )}
+              <div className="flex justify-between border-t border-border pt-2 font-bold text-zinc-900"><span>Total</span><span>{formatINR(Number(order.total))}</span></div>
+              <p className="pt-1 text-xs text-amber-700">Status: {paymentLabel}</p>
             </div>
           </Card>
         </div>

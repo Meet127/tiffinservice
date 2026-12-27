@@ -15,7 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { DEFAULT_LOCATION } from "@/lib/mock-data";
-import { useCart, useNotifications } from "@/lib/store";
+import { useApiData, useSessionUser } from "@/lib/api/hooks";
+import type { NotificationListResponse } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
 const navLinks = [
@@ -30,8 +31,20 @@ export function Header() {
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const { itemCount } = useCart();
-  const { unreadCount } = useNotifications();
+  const { user } = useSessionUser();
+  const isCustomer = Boolean(user?.roles?.some((r) => r.role === "CUSTOMER"));
+  const { data: cartRes } = useApiData<{ itemCount?: number; items?: Array<{ quantity?: number }> }>(
+    isCustomer ? "/api/customer/cart" : null
+  );
+  const { data: notifRes } = useApiData<NotificationListResponse>(
+    isCustomer ? "/api/customer/notifications?page=1&pageSize=1" : null
+  );
+  const itemCount =
+    cartRes?.itemCount ??
+    (Array.isArray(cartRes?.items)
+      ? cartRes.items.reduce((sum, item) => sum + (item.quantity ?? 1), 0)
+      : 0);
+  const unreadCount = notifRes?.unreadCount ?? 0;
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,12 +141,12 @@ export function Header() {
             )}
           </Link>
           <Link
-            href="/profile"
+            href={isCustomer ? "/profile" : "/login"}
             className="ml-1 hidden items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-muted sm:flex"
           >
             <User className="h-4 w-4" />
-            <span className="hidden md:inline">Login / Sign up</span>
-            <span className="md:hidden">Login</span>
+            <span className="hidden md:inline">{isCustomer && user ? user.name.split(" ")[0] : "Login / Sign up"}</span>
+            <span className="md:hidden">{isCustomer ? "Profile" : "Login"}</span>
           </Link>
           <button
             type="button"
@@ -164,11 +177,11 @@ export function Header() {
       {mobileOpen && (
         <nav className="border-t border-border bg-white px-4 py-3 lg:hidden">
           <Link
-            href="/profile"
+            href={isCustomer ? "/profile" : "/login"}
             className="mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-zinc-700 hover:bg-muted"
             onClick={() => setMobileOpen(false)}
           >
-            <User className="h-4 w-4" /> Login / Sign up
+            <User className="h-4 w-4" /> {isCustomer && user ? user.name : "Login / Sign up"}
           </Link>
           <Link
             href="/favorites"

@@ -27,7 +27,7 @@ export function FoodItemForm({
   submitLabel = "Save item",
 }: {
   initial?: Partial<ProviderFoodItem>;
-  onSubmit: (item: ProviderFoodItem) => void;
+  onSubmit: (item: ProviderFoodItem) => void | Promise<void>;
   submitLabel?: string;
 }) {
   const router = useRouter();
@@ -51,7 +51,7 @@ export function FoodItemForm({
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
 
-  const save = () => {
+  const save = async () => {
     if (!form.name.trim()) {
       toast("Food name is required", "error");
       return;
@@ -61,9 +61,9 @@ export function FoodItemForm({
       return;
     }
     setSaving(true);
-    setTimeout(() => {
-      onSubmit({
-        id: initial?.id ?? `m-${Date.now()}`,
+    try {
+      await onSubmit({
+        id: initial?.id ?? "",
         name: form.name.trim(),
         description: form.description,
         price: form.price,
@@ -78,9 +78,12 @@ export function FoodItemForm({
         isPopular: form.isPopular,
       });
       toast("Food item saved");
-      setSaving(false);
       router.push("/provider/menu");
-    }, 600);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save food item", "error");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (

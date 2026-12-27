@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, Users } from "lucide-react";
-import { useAdminStore } from "@/lib/admin/store";
+import { useApiData } from "@/lib/api/hooks";
+import { apiPatch, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader, AdminStatusBadge, Table, Td } from "@/components/admin/shared";
 import { Avatar } from "@/components/shared/avatar";
@@ -12,49 +13,60 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { EmptyState } from "@/components/shared/empty-state";
-import { formatINR, formatDayLabel, cn } from "@/lib/utils";
-import type { AccountStatus } from "@/types/admin";
+import { formatDayLabel, cn } from "@/lib/utils";
 
-const PAGE_SIZE = 8;
-const sortOptions = [
-  { value: "newest", label: "Newest first" },
-  { value: "oldest", label: "Oldest first" },
-  { value: "spent", label: "Highest spender" },
-  { value: "orders", label: "Most orders" },
-] as const;
+type AdminCustomerRow = {
+  id: string;
+  displayName?: string | null;
+  createdAt?: string;
+  _count?: { orders?: number; subscriptions?: number };
+  user?: {
+    id?: string;
+    name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    status?: string;
+    createdAt?: string;
+  } | null;
+};
+
+const PAGE_SIZE = 10;
 
 export default function AdminCustomersPage() {
-  const { customers, setCustomerStatus } = useAdminStore();
+  const { data: res, refetch } = useApiData<{ data: AdminCustomerRow[] }>("/api/admin/customers?page=1&pageSize=100");
   const { toast } = useToast();
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState<"all" | AccountStatus>("all");
-  const [sort, setSort] = useState<(typeof sortOptions)[number]["value"]>("newest");
+  const [status, setStatus] = useState("all");
   const [page, setPage] = useState(1);
+
+  const customers = useMemo(() => res?.data ?? [], [res]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = customers.filter((c) => {
-      const matchSearch = !q || c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.area.toLowerCase().includes(q);
-      const matchStatus = status === "all" || c.status === status;
+    return customers.filter((c) => {
+      const name = c.user?.name ?? c.displayName ?? "";
+      const email = c.user?.email ?? "";
+      const phone = c.user?.phone ?? "";
+      const st = (c.user?.status ?? "ACTIVE").toLowerCase();
+      const matchSearch = !q || name.toLowerCase().includes(q) || email.toLowerCase().includes(q) || phone.includes(q);
+      const matchStatus = status === "all" || st === status;
       return matchSearch && matchStatus;
     });
-    return [...list].sort((a, b) => {
-      switch (sort) {
-        case "oldest": return a.registeredAt.localeCompare(b.registeredAt);
-        case "spent": return b.totalSpent - a.totalSpent;
-        case "orders": return b.totalOrders - a.totalOrders;
-        default: return b.registeredAt.localeCompare(a.registeredAt);
-      }
-    });
-  }, [customers, search, status, sort]);
+  }, [customers, search, status]);
 
-  const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const toggleStatus = (id: string, current: AccountStatus) => {
-    const next = current === "active" ? "deactivated" : "active";
-    setCustomerStatus(id, next);
-    toast(`Customer ${next === "active" ? "activated" : "deactivated"}`, next === "active" ? "success" : "info");
+  const toggleStatus = async (c: AdminCustomerRow) => {
+    const current = (c.user?.status ?? "ACTIVE").toUpperCase();
+    const next = current === "ACTIVE" ? "DEACTIVATED" : "ACTIVE";
+    try {
+      await apiPatch(`/api/admin/customers/${c.id}`, { status: next });
+      refetch();
+      toast(`Customer ${next === "ACTIVE" ? "activated" : "deactivated"}`, next === "ACTIVE" ? "success" : "info");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
   };
 
   return (
@@ -64,16 +76,13 @@ export default function AdminCustomersPage() {
       <Card className="mb-4 flex flex-col gap-3 p-4 sm:flex-row">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-          <Input className="pl-9" placeholder="Search name, email, phone or area..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+          <Input className="pl-9" placeholder="Search name, email or phone..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
         </div>
-        <Select value={status} onChange={(e) => { setStatus(e.target.value as typeof status); setPage(1); }} className="sm:w-40">
+        <Select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="sm:w-40">
           <option value="all">All statuses</option>
           <option value="active">Active</option>
           <option value="deactivated">Deactivated</option>
           <option value="suspended">Suspended</option>
-        </Select>
-        <Select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className="sm:w-44">
-          {sortOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </Select>
       </Card>
 
@@ -81,36 +90,42 @@ export default function AdminCustomersPage() {
         {paged.length === 0 ? (
           <EmptyState icon={<Users className="h-10 w-10" />} title="No customers found" description="Try adjusting your search or filters." />
         ) : (
-          <Table head={["Customer", "Contact", "Area", "Orders", "Spent", "Status", "Joined", ""]}>
-            {paged.map((c) => (
-              <tr key={c.id} className="transition-colors hover:bg-muted/40">
-                <Td>
-                  <div className="flex items-center gap-2.5">
-                    <Avatar name={c.name} size="sm" />
-                    <div>
-                      <Link href={`/admin/customers/${c.id}`} className="font-medium text-zinc-900 hover:text-brand-600">{c.name}</Link>
-                      <p className="text-xs text-zinc-400">{c.email}</p>
+          <Table head={["Customer", "Contact", "Orders", "Subscriptions", "Status", "Joined", ""]}>
+            {paged.map((c) => {
+              const name = c.user?.name ?? c.displayName ?? "Customer";
+              const email = c.user?.email ?? "";
+              const phone = c.user?.phone ?? "—";
+              const st = (c.user?.status ?? "ACTIVE").toLowerCase();
+              const joined = c.user?.createdAt ?? c.createdAt ?? "";
+              return (
+                <tr key={c.id} className="transition-colors hover:bg-muted/40">
+                  <Td>
+                    <div className="flex items-center gap-2.5">
+                      <Avatar name={name} size="sm" />
+                      <div>
+                        <Link href={`/admin/customers/${c.id}`} className="font-medium text-zinc-900 hover:text-brand-600">{name}</Link>
+                        <p className="text-xs text-zinc-400">{email}</p>
+                      </div>
                     </div>
-                  </div>
-                </Td>
-                <Td className="text-zinc-500">{c.phone}</Td>
-                <Td>{c.area}</Td>
-                <Td className="font-medium">{c.totalOrders}</Td>
-                <Td className="font-medium">{formatINR(c.totalSpent)}</Td>
-                <Td><AdminStatusBadge status={c.status} /></Td>
-                <Td className="text-zinc-500">{formatDayLabel(c.registeredAt)}</Td>
-                <Td>
-                  <Button
-                    size="sm"
-                    variant={c.status === "active" ? "outline" : "primary"}
-                    className={cn(c.status !== "active" && "bg-emerald-600 hover:bg-emerald-700")}
-                    onClick={() => toggleStatus(c.id, c.status)}
-                  >
-                    {c.status === "active" ? "Deactivate" : "Activate"}
-                  </Button>
-                </Td>
-              </tr>
-            ))}
+                  </Td>
+                  <Td className="text-zinc-500">{phone}</Td>
+                  <Td className="font-medium">{c._count?.orders ?? 0}</Td>
+                  <Td className="font-medium">{c._count?.subscriptions ?? 0}</Td>
+                  <Td><AdminStatusBadge status={st} /></Td>
+                  <Td className="text-zinc-500">{joined ? formatDayLabel(joined.slice(0, 10)) : "—"}</Td>
+                  <Td>
+                    <Button
+                      size="sm"
+                      variant={st === "active" ? "outline" : "primary"}
+                      className={cn(st !== "active" && "bg-emerald-600 hover:bg-emerald-700")}
+                      onClick={() => toggleStatus(c)}
+                    >
+                      {st === "active" ? "Deactivate" : "Activate"}
+                    </Button>
+                  </Td>
+                </tr>
+              );
+            })}
           </Table>
         )}
       </Card>

@@ -32,7 +32,7 @@ export function PlanForm({
   submitLabel,
 }: {
   initial?: ProviderPlan;
-  onSubmit: (plan: ProviderPlan) => void;
+  onSubmit: (plan: ProviderPlan) => void | Promise<void>;
   submitLabel: string;
 }) {
   const router = useRouter();
@@ -61,7 +61,7 @@ export function PlanForm({
   const totalMeals = form.durationDays * form.mealsPerDay;
   const pricePerMeal = form.price / Math.max(totalMeals, 1);
 
-  const save = () => {
+  const save = async () => {
     const e: Record<string, string> = {};
     if (!form.name.trim()) e.name = "Plan name is required";
     if (form.price <= 0) e.price = "Price must be greater than 0";
@@ -72,9 +72,9 @@ export function PlanForm({
     if (Object.keys(e).length) return;
 
     setSaving(true);
-    setTimeout(() => {
-      onSubmit({
-        id: initial?.id ?? `plan-${Date.now()}`,
+    try {
+      await onSubmit({
+        id: initial?.id ?? "",
         name: form.name.trim(),
         description: form.description.trim(),
         duration: form.duration,
@@ -90,7 +90,11 @@ export function PlanForm({
         isActive: form.isActive,
       });
       router.push("/provider/subscription-plans");
-    }, 500);
+    } catch {
+      // Error toast is handled by caller
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (

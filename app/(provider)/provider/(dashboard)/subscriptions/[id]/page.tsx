@@ -2,40 +2,51 @@
 
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, CalendarDays, Pause, Phone, Play, SkipForward } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
-import { useToast } from "@/lib/store";
+import { ArrowLeft, CalendarDays, Phone } from "lucide-react";
+import { useApiData } from "@/lib/api/hooks";
 import { PageHeader, StatusBadge } from "@/components/provider/shared";
 import { Avatar } from "@/components/shared/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonClasses } from "@/components/ui/button";
+import { buttonClasses } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/shared/empty-state";
 import { formatINR, formatDayLabel } from "@/lib/utils";
 
+type ApiProviderSubDetail = {
+  id: string;
+  status: string;
+  planName: string;
+  fulfillment: "DELIVERY" | "PICKUP";
+  startDate: string;
+  endDate: string | null;
+  planMealsPerDay: number;
+  planDaysPerWeek: number;
+  pricePerMeal: string | number;
+  totalAmount: string | number;
+  nextServiceDate: string | null;
+  skippedMeals: number;
+  pausedDays: number;
+  customer: { name: string; phone: string | null };
+  meals: Array<{ id: string; serviceDate: string; mealType: string; scheduleStatus: string; fulfillmentStatus: string }>;
+  orders: Array<{ id: string; orderNumber: string; status: string; serviceDate: string }>;
+};
+
 export default function SubscriptionDetailsPage() {
   const { id } = useParams<{ id: string }>();
-  const { subscriptions, setSubscriptionStatus } = useProviderStore();
-  const { toast } = useToast();
-  const sub = subscriptions.find((s) => s.id === id);
+  const { data: sub, loading, error } = useApiData<ApiProviderSubDetail>(
+    id ? `/api/provider/subscriptions/${encodeURIComponent(id)}` : null
+  );
 
-  if (!sub) {
+  if (loading) return <Card className="h-64 animate-pulse bg-muted/40 p-5" />;
+  if (error || !sub) {
     return (
       <EmptyState
         title="Subscription not found"
-        description="This subscription may have been removed."
+        description={error?.message ?? "This subscription may have been removed."}
         action={<Link href="/provider/subscriptions" className={buttonClasses({ size: "sm" })}>Back to subscriptions</Link>}
       />
     );
   }
-
-  const dailyPrice = sub.pricePerMeal * sub.mealsPerDay;
-  const totalValue = dailyPrice * sub.daysPerWeek * 4; // approx monthly
-
-  const act = (status: typeof sub.status, label: string) => {
-    setSubscriptionStatus(sub.id, status);
-    toast(label, "success");
-  };
 
   return (
     <div>
@@ -44,9 +55,9 @@ export default function SubscriptionDetailsPage() {
       </Link>
 
       <PageHeader
-        title={`${sub.customerName} — ${sub.planName}`}
-        subtitle={`Subscription ${sub.id.toUpperCase()}`}
-        actions={<StatusBadge status={sub.status} className="px-3 py-1 text-sm" />}
+        title={`${sub.customer.name} — ${sub.planName}`}
+        subtitle={`Subscription ${sub.id}`}
+        actions={<StatusBadge status={sub.status.toLowerCase()} className="px-3 py-1 text-sm" />}
       />
 
       <div className="grid gap-5 lg:grid-cols-3">
@@ -60,122 +71,69 @@ export default function SubscriptionDetailsPage() {
               </div>
               <div className="rounded-lg bg-muted/50 p-3">
                 <p className="text-xs text-zinc-500">Duration</p>
-                <p className="font-semibold text-zinc-900">{formatDayLabel(sub.startDate)} → {formatDayLabel(sub.endDate)}</p>
+                <p className="font-semibold text-zinc-900">{formatDayLabel(sub.startDate.slice(0, 10))} → {sub.endDate ? formatDayLabel(sub.endDate.slice(0, 10)) : "Pending"}</p>
               </div>
               <div className="rounded-lg bg-muted/50 p-3">
                 <p className="text-xs text-zinc-500">Meals</p>
-                <p className="font-semibold text-zinc-900">{sub.mealsPerDay}/day · {sub.daysPerWeek} days/week</p>
+                <p className="font-semibold text-zinc-900">{sub.planMealsPerDay}/day · {sub.planDaysPerWeek} days/week</p>
               </div>
               <div className="rounded-lg bg-muted/50 p-3">
                 <p className="text-xs text-zinc-500">Fulfillment</p>
-                <p className="font-semibold capitalize text-zinc-900">{sub.fulfillment}</p>
+                <p className="font-semibold capitalize text-zinc-900">{sub.fulfillment.toLowerCase()}</p>
               </div>
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
-              <Badge className="bg-brand-50 text-brand-700">{formatINR(dailyPrice)}/day</Badge>
-              <Badge className="bg-emerald-50 text-emerald-700">~{formatINR(totalValue)}/month</Badge>
-              {sub.nextDelivery && <Badge className="bg-muted text-zinc-600">Next delivery: {formatDayLabel(sub.nextDelivery)}</Badge>}
+              <Badge className="bg-brand-50 text-brand-700">{formatINR(Number(sub.pricePerMeal))}/meal</Badge>
+              <Badge className="bg-emerald-50 text-emerald-700">{formatINR(Number(sub.totalAmount))} total</Badge>
+              {sub.nextServiceDate && <Badge className="bg-muted text-zinc-600">Next delivery: {formatDayLabel(sub.nextServiceDate.slice(0, 10))}</Badge>}
             </div>
           </Card>
 
           <Card className="p-5">
             <h2 className="mb-4 flex items-center gap-2 font-semibold text-zinc-900">
-              <CalendarDays className="h-4 w-4" /> Meal schedule
+              <CalendarDays className="h-4 w-4" /> Scheduled meals ({sub.meals.length})
             </h2>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <p className="mb-2 text-xs font-semibold uppercase text-zinc-500">Skipped dates ({sub.skippedDates.length})</p>
-                {sub.skippedDates.length === 0 ? (
-                  <p className="text-sm text-zinc-400">None</p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {sub.skippedDates.map((d) => <Badge key={d} className="bg-amber-50 text-amber-700">{formatDayLabel(d)}</Badge>)}
+            {sub.meals.length === 0 ? (
+              <p className="text-sm text-zinc-400">No meals scheduled yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {sub.meals.slice(0, 20).map((m) => (
+                  <div key={m.id} className="flex items-center justify-between border-b border-border pb-2 text-sm last:border-0">
+                    <span>{formatDayLabel(m.serviceDate.slice(0, 10))} · {m.mealType}</span>
+                    <Badge className="bg-muted text-zinc-600">{m.scheduleStatus} / {m.fulfillmentStatus}</Badge>
                   </div>
-                )}
+                ))}
               </div>
-              <div>
-                <p className="mb-2 text-xs font-semibold uppercase text-zinc-500">Paused dates ({sub.pausedDates.length})</p>
-                {sub.pausedDates.length === 0 ? (
-                  <p className="text-sm text-zinc-400">None</p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {sub.pausedDates.map((d) => <Badge key={d} className="bg-violet-50 text-violet-700">{formatDayLabel(d)}</Badge>)}
-                  </div>
-                )}
-              </div>
-            </div>
+            )}
           </Card>
 
           <Card className="p-5">
-            <h2 className="mb-3 font-semibold text-zinc-900">Timeline</h2>
-            <div className="space-y-0">
-              {[
-                { label: "Subscription created", date: sub.startDate, done: true },
-                { label: "First delivery", date: sub.startDate, done: true },
-                { label: "Mid-cycle review", date: formatDayLabel(sub.startDate), done: sub.status === "active" },
-                { label: "Subscription ends", date: sub.endDate, done: sub.status === "expired" },
-              ].map((step, i) => (
-                <div key={i} className="flex gap-3">
-                  <div className="flex flex-col items-center">
-                    <span className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${step.done ? "bg-brand-500 text-white" : "bg-zinc-200 text-zinc-500"}`}>
-                      {step.done ? "✓" : i + 1}
-                    </span>
-                    {i < 3 && <span className={`w-px flex-1 ${step.done ? "bg-brand-400" : "bg-border"}`} />}
-                  </div>
-                  <div className="pb-4">
-                    <p className={`text-sm font-medium ${step.done ? "text-zinc-900" : "text-zinc-400"}`}>{step.label}</p>
-                    <p className="text-xs text-zinc-400">{formatDayLabel(step.date)}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <h2 className="mb-3 font-semibold text-zinc-900">Linked fulfillment orders ({sub.orders.length})</h2>
+            {sub.orders.length === 0 ? (
+              <p className="text-sm text-zinc-400">No fulfillment orders generated yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {sub.orders.map((o) => (
+                  <Link key={o.id} href={`/provider/orders/${o.orderNumber}`} className="flex items-center justify-between rounded-lg border border-border p-3 text-sm hover:bg-muted/40">
+                    <span className="font-medium text-zinc-900">#{o.orderNumber} · {formatDayLabel(o.serviceDate.slice(0, 10))}</span>
+                    <StatusBadge status={o.status.toLowerCase()} />
+                  </Link>
+                ))}
+              </div>
+            )}
           </Card>
         </div>
 
         <div className="space-y-5">
           <Card className="p-5">
             <div className="flex items-center gap-3">
-              <Avatar name={sub.customerName} size="lg" />
+              <Avatar name={sub.customer.name} size="lg" />
               <div>
-                <p className="font-semibold text-zinc-900">{sub.customerName}</p>
-                <p className="flex items-center gap-1 text-xs text-zinc-500"><Phone className="h-3 w-3" /> {sub.customerPhone}</p>
+                <p className="font-semibold text-zinc-900">{sub.customer.name}</p>
+                {sub.customer.phone && <p className="flex items-center gap-1 text-xs text-zinc-500"><Phone className="h-3 w-3" /> {sub.customer.phone}</p>}
               </div>
             </div>
-            <Link href="/provider/customers" className="mt-3 inline-block text-sm font-medium text-brand-600 hover:underline">
-              View customer profile →
-            </Link>
           </Card>
-
-          {(sub.status === "active" || sub.status === "paused" || sub.status === "pending") && (
-            <Card className="p-5">
-              <h2 className="mb-3 font-semibold text-zinc-900">Manage</h2>
-              <div className="space-y-2">
-                {sub.status === "active" && (
-                  <>
-                    <Button variant="outline" className="w-full" onClick={() => act("paused", "Subscription paused")}>
-                      <Pause className="h-4 w-4" /> Pause subscription
-                    </Button>
-                    <Button variant="outline" className="w-full" onClick={() => toast("Skip meal noted for next delivery", "info")}>
-                      <SkipForward className="h-4 w-4" /> Skip next meal
-                    </Button>
-                  </>
-                )}
-                {sub.status === "paused" && (
-                  <Button className="w-full" onClick={() => act("active", "Subscription resumed")}>
-                    <Play className="h-4 w-4" /> Resume subscription
-                  </Button>
-                )}
-                {sub.status === "pending" && (
-                  <Button className="w-full" onClick={() => act("active", "Subscription activated")}>
-                    <Play className="h-4 w-4" /> Activate subscription
-                  </Button>
-                )}
-                <Button variant="outline" className="w-full border-red-200 text-red-600 hover:bg-red-50" onClick={() => act("cancelled", "Subscription cancelled")}>
-                  Cancel subscription
-                </Button>
-              </div>
-            </Card>
-          )}
         </div>
       </div>
     </div>

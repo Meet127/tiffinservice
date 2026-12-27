@@ -2,22 +2,64 @@
 
 import { useState } from "react";
 import { MapPin, Navigation } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
+import { useApiData } from "@/lib/api/hooks";
+import { useActiveProviderBusiness } from "@/lib/provider/use-business";
+import { apiPatch, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader } from "@/components/provider/shared";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 
+type BusinessLocationApi = {
+  id: string;
+  businessName: string;
+  addressLine1: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+};
+
 export default function ProviderLocationPage() {
-  const { profile, updateProfile } = useProviderStore();
+  const { business } = useActiveProviderBusiness();
+  const { data: detail, refetch } = useApiData<BusinessLocationApi>(
+    business ? `/api/provider/businesses/${business.id}` : null
+  );
   const { toast } = useToast();
-  const [form, setForm] = useState({
-    address: profile.address,
-    city: profile.city,
-    state: profile.state,
-    pincode: profile.pincode,
-  });
+  const [saving, setSaving] = useState(false);
+  const [formOverride, setFormOverride] = useState<{
+    address: string;
+    city: string;
+    state: string;
+    pincode: string;
+  } | null>(null);
+
+  const form = formOverride ?? {
+    address: detail?.addressLine1 ?? "",
+    city: detail?.city ?? "",
+    state: detail?.state ?? "",
+    pincode: detail?.pincode ?? "",
+  };
+  const setForm = (next: typeof form) => setFormOverride(next);
+
+  const save = async () => {
+    if (!business) return;
+    setSaving(true);
+    try {
+      await apiPatch(`/api/provider/businesses/${business.id}`, {
+        addressLine1: form.address || null,
+        city: form.city || null,
+        state: form.state || null,
+        pincode: form.pincode || null,
+      });
+      refetch();
+      toast("Location saved");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div>
@@ -45,13 +87,8 @@ export default function ProviderLocationPage() {
                 <Input value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })} inputMode="numeric" />
               </div>
             </div>
-            <Button
-              onClick={() => {
-                updateProfile(form);
-                toast("Location saved");
-              }}
-            >
-              Save location
+            <Button onClick={save} disabled={saving || !business}>
+              {saving ? "Saving..." : "Save location"}
             </Button>
           </div>
         </Card>
@@ -59,7 +96,6 @@ export default function ProviderLocationPage() {
         {/* Map preview placeholder */}
         <Card className="overflow-hidden">
           <div className="relative flex h-64 flex-col items-center justify-center bg-muted/60">
-            {/* Stylized map placeholder */}
             <svg viewBox="0 0 400 240" className="absolute inset-0 h-full w-full opacity-60">
               <rect width="400" height="240" fill="#f0ebe3" />
               {[40, 90, 140, 190, 240, 290, 340].map((x) => <line key={x} x1={x} y1="0" x2={x} y2="240" stroke="#e2d9cd" strokeWidth="6" />)}
@@ -70,7 +106,7 @@ export default function ProviderLocationPage() {
             </svg>
             <div className="relative flex flex-col items-center rounded-xl bg-white/95 px-4 py-3 text-center shadow">
               <MapPin className="h-6 w-6 text-brand-500" />
-              <p className="mt-1 text-sm font-semibold text-zinc-900">{profile.businessName}</p>
+              <p className="mt-1 text-sm font-semibold text-zinc-900">{detail?.businessName ?? business?.businessName ?? "Your Kitchen"}</p>
               <p className="text-xs text-zinc-500">{form.address}, {form.city} {form.pincode}</p>
             </div>
             <Button size="sm" variant="outline" className="absolute bottom-3 right-3 bg-white">

@@ -3,8 +3,9 @@
 import { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Bike, Search, SlidersHorizontal, Store, X } from "lucide-react";
-import { categories, providers } from "@/lib/mock-data";
-import type { TiffinProvider } from "@/types";
+import { useApiData } from "@/lib/api/hooks";
+import type { PaginatedResponse } from "@/lib/api/types";
+import { mapApiProviderToUi, type ApiProviderSummary } from "@/lib/api/mappers";
 import { ProviderCard } from "@/components/providers/provider-card";
 import { EmptyState } from "@/components/shared/empty-state";
 import { Input } from "@/components/ui/input";
@@ -28,48 +29,27 @@ function ExploreInner() {
   const [sort, setSort] = useState<SortKey>("rating");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
+  const { data: catRes } = useApiData<{ data: Array<{ id: string; name: string; slug: string }> }>("/api/food/categories");
+  const categories = catRes?.data ?? [];
+
+  const apiSort = sort === "price-asc" || sort === "price-desc" ? "price" : "rating";
+  const { data: provRes, loading } = useApiData<PaginatedResponse<ApiProviderSummary>>("/api/providers", {
+    page: 1,
+    pageSize: 50,
+    search: query.trim() || undefined,
+    category: category || undefined,
+    deliveryMode: fulfillment === "delivery" ? "DELIVERY" : fulfillment === "pickup" ? "PICKUP" : undefined,
+    sort: apiSort,
+  });
+
   const filtered = useMemo(() => {
-    let list: TiffinProvider[] = [...providers];
-    const q = query.trim().toLowerCase();
-
-    if (q) {
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.tagline.toLowerCase().includes(q) ||
-          p.cuisines.some((c) => c.toLowerCase().includes(q)) ||
-          p.location.toLowerCase().includes(q) ||
-          p.foodTypes.some((f) => f.toLowerCase().includes(q))
-      );
-    }
-    if (category) {
-      list = list.filter((p) => p.foodTypes.includes(category as TiffinProvider["foodTypes"][number]));
-    }
-    if (vegOnly) {
-      list = list.filter((p) => p.vegTypes.every((v) => v === "veg"));
-    }
-    if (fulfillment !== "all") {
-      list = list.filter((p) =>
-        fulfillment === "delivery" ? p.deliveryMode !== "pickup" : p.deliveryMode !== "delivery"
-      );
-    }
-    list = list.filter((p) => {
-      const min = Math.min(...p.plans.map((pl) => pl.pricePerMeal * pl.mealsPerDay));
-      return min <= maxPrice;
-    });
-
+    const list = (provRes?.data ?? []).map((p) => mapApiProviderToUi(p));
     switch (sort) {
       case "price-asc":
-        list.sort(
-          (a, b) =>
-            Math.min(...a.plans.map((p) => p.pricePerMeal)) - Math.min(...b.plans.map((p) => p.pricePerMeal))
-        );
+        list.sort((a, b) => a.deliveryFee - b.deliveryFee);
         break;
       case "price-desc":
-        list.sort(
-          (a, b) =>
-            Math.min(...b.plans.map((p) => p.pricePerMeal)) - Math.min(...a.plans.map((p) => p.pricePerMeal))
-        );
+        list.sort((a, b) => b.deliveryFee - a.deliveryFee);
         break;
       case "reviews":
         list.sort((a, b) => b.totalReviews - a.totalReviews);
@@ -78,7 +58,7 @@ function ExploreInner() {
         list.sort((a, b) => b.rating - a.rating);
     }
     return list;
-  }, [query, category, maxPrice, fulfillment, vegOnly, sort]);
+  }, [provRes, sort]);
 
   const hasFilters = category || maxPrice < 300 || fulfillment !== "all" || vegOnly;
   const clearFilters = () => {
@@ -134,11 +114,11 @@ function ExploreInner() {
         </button>
         {categories.map((c) => (
           <button
-            key={c.name}
-            onClick={() => setCategory(category === c.name ? "" : c.name)}
+            key={c.slug}
+            onClick={() => setCategory(category === c.slug ? "" : c.slug)}
             className={cn(
               "shrink-0 rounded-full border px-4 py-1.5 text-sm font-medium transition-colors",
-              category === c.name
+              category === c.slug
                 ? "border-brand-500 bg-brand-50 text-brand-700"
                 : "border-border bg-white text-zinc-600 hover:border-zinc-300"
             )}
@@ -224,7 +204,11 @@ function ExploreInner() {
 
         {/* Results */}
         <div className="min-w-0 flex-1">
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {[1, 2, 3].map((i) => <div key={i} className="h-64 animate-pulse rounded-2xl bg-muted/40" />)}
+            </div>
+          ) : filtered.length === 0 ? (
             <EmptyState
               icon={<Search className="h-12 w-12" />}
               title="No providers found"

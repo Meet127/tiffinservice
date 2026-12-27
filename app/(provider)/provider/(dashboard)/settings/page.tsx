@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, CreditCard, KeyRound, LogOut, Save, Store, Truck, UtensilsCrossed } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
+import { useSessionUser } from "@/lib/api/hooks";
+import { useActiveProviderBusiness } from "@/lib/provider/use-business";
+import { apiPatch, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader, Toggle } from "@/components/provider/shared";
 import { Button } from "@/components/ui/button";
@@ -24,16 +26,23 @@ const sections = [
 export default function SettingsPage() {
   const router = useRouter();
   const { toast } = useToast();
-  const { profile, updateProfile } = useProviderStore();
+  const { user, logout } = useSessionUser();
+  const { business, refetch } = useActiveProviderBusiness();
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("account");
+  const [saving, setSaving] = useState(false);
 
-  const [account, setAccount] = useState({
-    ownerName: profile.ownerName,
-    businessName: profile.businessName,
-    email: profile.email,
-    phone: profile.phone,
-  });
-  const [passwords, setPasswords] = useState({ current: "", next: "", confirm: "" });
+  const [accountOverride, setAccountOverride] = useState<{
+    ownerName: string;
+    businessName: string;
+    email: string;
+    phone: string;
+  } | null>(null);
+  const [orderPrefsOverride, setOrderPrefsOverride] = useState<{
+    prepTimeMinutes: number;
+    deliveryMode: "DELIVERY" | "PICKUP" | "BOTH";
+    baseDeliveryFee: number;
+    minOrderAmount: number;
+  } | null>(null);
   const [prefs, setPrefs] = useState({
     newOrderAlerts: true,
     orderUpdates: true,
@@ -41,38 +50,64 @@ export default function SettingsPage() {
     paymentAlerts: true,
     reviewAlerts: true,
     weeklyReport: false,
-    autoAccept: false,
-    minPrepTime: 30,
-    defaultSlot: "Lunch",
-    packingCharges: false,
-    contactlessDelivery: true,
   });
 
-  const saveAccount = () => {
-    updateProfile({
-      ownerName: account.ownerName,
-      businessName: account.businessName,
-      email: account.email,
-      phone: account.phone,
-    });
-    toast("Account settings saved", "success");
+  const account = accountOverride ?? {
+    ownerName: user?.name ?? "",
+    businessName: business?.businessName ?? "",
+    email: user?.email ?? "",
+    phone: business?.phone ?? user?.phone ?? "",
+  };
+  const setAccount = (next: typeof account) => setAccountOverride(next);
+
+  const orderPrefs = orderPrefsOverride ?? {
+    prepTimeMinutes: business?.prepTimeMinutes ?? 30,
+    deliveryMode: business?.deliveryMode ?? "BOTH",
+    baseDeliveryFee: Number(business?.baseDeliveryFee ?? 0),
+    minOrderAmount: Number(business?.minOrderAmount ?? 0),
+  };
+  const setOrderPrefs = (next: typeof orderPrefs) => setOrderPrefsOverride(next);
+
+  const saveAccount = async () => {
+    if (!business) return;
+    setSaving(true);
+    try {
+      await apiPatch(`/api/provider/businesses/${business.id}`, {
+        businessName: account.businessName,
+        phone: account.phone || null,
+      });
+      refetch();
+      toast("Account settings saved", "success");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const changePassword = () => {
-    if (!passwords.current || !passwords.next) {
-      toast("Fill in all password fields", "error");
-      return;
+  const saveOrderSettings = async () => {
+    if (!business) return;
+    setSaving(true);
+    try {
+      await apiPatch(`/api/provider/businesses/${business.id}`, {
+        prepTimeMinutes: orderPrefs.prepTimeMinutes,
+        deliveryMode: orderPrefs.deliveryMode,
+        baseDeliveryFee: orderPrefs.baseDeliveryFee,
+        minOrderAmount: orderPrefs.minOrderAmount,
+      });
+      refetch();
+      toast("Order settings saved", "success");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSaving(false);
     }
-    if (passwords.next !== passwords.confirm) {
-      toast("New passwords don't match", "error");
-      return;
-    }
-    if (passwords.next.length < 8) {
-      toast("Password must be at least 8 characters", "error");
-      return;
-    }
-    setPasswords({ current: "", next: "", confirm: "" });
-    toast("Password updated", "success");
+  };
+
+  const handleLogout = async () => {
+    await logout("provider");
+    toast("Logged out", "info");
+    router.push("/provider/login");
   };
 
   const prefRows: { key: keyof typeof prefs; label: string; description: string }[] = [
@@ -89,7 +124,6 @@ export default function SettingsPage() {
       <PageHeader title="Business settings" subtitle="Manage your account and preferences" />
 
       <div className="grid gap-5 lg:grid-cols-4">
-        {/* Section nav */}
         <Card className="h-fit p-2 lg:col-span-1">
           <nav className="space-y-0.5">
             {sections.map((s) => (
@@ -107,7 +141,7 @@ export default function SettingsPage() {
           </nav>
           <div className="mt-2 border-t border-border pt-2">
             <button
-              onClick={() => { toast("Logged out (mock)", "info"); router.push("/provider/login"); }}
+              onClick={handleLogout}
               className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50"
             >
               <LogOut className="h-4 w-4" /> Logout
@@ -115,19 +149,18 @@ export default function SettingsPage() {
           </div>
         </Card>
 
-        {/* Content */}
         <div className="lg:col-span-3">
           {section === "account" && (
             <Card className="p-5">
               <h2 className="mb-4 font-semibold text-zinc-900">Account information</h2>
               <div className="grid gap-4 sm:grid-cols-2">
-                <div><Label>Owner name</Label><Input value={account.ownerName} onChange={(e) => setAccount({ ...account, ownerName: e.target.value })} /></div>
+                <div><Label>Owner name</Label><Input value={account.ownerName} disabled /></div>
                 <div><Label>Business name</Label><Input value={account.businessName} onChange={(e) => setAccount({ ...account, businessName: e.target.value })} /></div>
-                <div><Label>Email</Label><Input type="email" value={account.email} onChange={(e) => setAccount({ ...account, email: e.target.value })} /></div>
+                <div><Label>Email</Label><Input type="email" value={account.email} disabled /></div>
                 <div><Label>Phone</Label><Input value={account.phone} onChange={(e) => setAccount({ ...account, phone: e.target.value })} /></div>
               </div>
               <div className="mt-5 flex justify-end">
-                <Button onClick={saveAccount}><Save className="h-4 w-4" /> Save changes</Button>
+                <Button onClick={saveAccount} disabled={saving || !business}><Save className="h-4 w-4" /> Save changes</Button>
               </div>
             </Card>
           )}
@@ -135,15 +168,7 @@ export default function SettingsPage() {
           {section === "security" && (
             <Card className="p-5">
               <h2 className="mb-1 font-semibold text-zinc-900">Change password</h2>
-              <p className="mb-4 text-sm text-zinc-500">Use a strong password with at least 8 characters.</p>
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div><Label>Current password</Label><Input type="password" value={passwords.current} onChange={(e) => setPasswords({ ...passwords, current: e.target.value })} /></div>
-                <div><Label>New password</Label><Input type="password" value={passwords.next} onChange={(e) => setPasswords({ ...passwords, next: e.target.value })} /></div>
-                <div><Label>Confirm new password</Label><Input type="password" value={passwords.confirm} onChange={(e) => setPasswords({ ...passwords, confirm: e.target.value })} /></div>
-              </div>
-              <div className="mt-5 flex justify-end">
-                <Button onClick={changePassword}><KeyRound className="h-4 w-4" /> Update password</Button>
-              </div>
+              <p className="text-sm text-zinc-500">Password reset/change endpoint is not yet configured in this phase.</p>
             </Card>
           )}
 
@@ -154,44 +179,46 @@ export default function SettingsPage() {
                 {prefRows.map((row) => (
                   <Toggle
                     key={row.key}
-                    checked={prefs[row.key] as boolean}
+                    checked={prefs[row.key]}
                     onChange={(v) => setPrefs({ ...prefs, [row.key]: v })}
                     label={row.label}
                     description={row.description}
                   />
                 ))}
               </div>
-              <div className="mt-5 flex justify-end">
-                <Button onClick={() => toast("Notification preferences saved", "success")}><Save className="h-4 w-4" /> Save preferences</Button>
-              </div>
+              <p className="mt-4 text-xs text-zinc-400">Email delivery preferences will sync once production email is configured.</p>
             </Card>
           )}
 
           {section === "orders" && (
             <Card className="p-5">
               <h2 className="mb-4 font-semibold text-zinc-900">Order settings</h2>
-              <div className="space-y-3">
-                <Toggle checked={prefs.autoAccept} onChange={(v) => setPrefs({ ...prefs, autoAccept: v })} label="Auto-accept orders" description="Automatically accept new orders during business hours" />
-                <div className="grid gap-4 rounded-xl border border-border p-4 sm:grid-cols-2">
-                  <div>
-                    <Label>Minimum prep time (minutes)</Label>
-                    <Select value={String(prefs.minPrepTime)} onChange={(e) => setPrefs({ ...prefs, minPrepTime: Number(e.target.value) })}>
-                      {[15, 30, 45, 60, 90].map((m) => <option key={m} value={m}>{m} min</option>)}
-                    </Select>
-                  </div>
-                  <div>
-                    <Label>Default meal slot</Label>
-                    <Select value={prefs.defaultSlot} onChange={(e) => setPrefs({ ...prefs, defaultSlot: e.target.value })}>
-                      <option>Lunch</option>
-                      <option>Dinner</option>
-                      <option>Both</option>
-                    </Select>
-                  </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <Label>Minimum prep time (minutes)</Label>
+                  <Select value={String(orderPrefs.prepTimeMinutes)} onChange={(e) => setOrderPrefs({ ...orderPrefs, prepTimeMinutes: Number(e.target.value) })}>
+                    {[15, 30, 45, 60, 90].map((m) => <option key={m} value={m}>{m} min</option>)}
+                  </Select>
                 </div>
-                <Toggle checked={prefs.packingCharges} onChange={(v) => setPrefs({ ...prefs, packingCharges: v })} label="Charge packing fee" description="Add a small packing charge to each order" />
+                <div>
+                  <Label>Fulfillment mode</Label>
+                  <Select value={orderPrefs.deliveryMode} onChange={(e) => setOrderPrefs({ ...orderPrefs, deliveryMode: e.target.value as "DELIVERY" | "PICKUP" | "BOTH" })}>
+                    <option value="BOTH">Delivery & Pickup</option>
+                    <option value="DELIVERY">Delivery only</option>
+                    <option value="PICKUP">Pickup only</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Base delivery fee (₹)</Label>
+                  <Input type="number" min={0} value={orderPrefs.baseDeliveryFee} onChange={(e) => setOrderPrefs({ ...orderPrefs, baseDeliveryFee: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <Label>Minimum order amount (₹)</Label>
+                  <Input type="number" min={0} value={orderPrefs.minOrderAmount} onChange={(e) => setOrderPrefs({ ...orderPrefs, minOrderAmount: Number(e.target.value) })} />
+                </div>
               </div>
               <div className="mt-5 flex justify-end">
-                <Button onClick={() => toast("Order settings saved", "success")}><Save className="h-4 w-4" /> Save settings</Button>
+                <Button onClick={saveOrderSettings} disabled={saving || !business}><Save className="h-4 w-4" /> Save settings</Button>
               </div>
             </Card>
           )}
@@ -199,15 +226,9 @@ export default function SettingsPage() {
           {section === "delivery" && (
             <Card className="p-5">
               <h2 className="mb-4 font-semibold text-zinc-900">Delivery settings</h2>
-              <div className="space-y-3">
-                <Toggle checked={prefs.contactlessDelivery} onChange={(v) => setPrefs({ ...prefs, contactlessDelivery: v })} label="Contactless delivery" description="Leave orders at the door when possible" />
-                <div className="rounded-xl border border-border p-4">
-                  <Label>Delivery radius note</Label>
-                  <p className="text-sm text-zinc-500">Manage delivery areas and charges in <a href="/provider/service-areas" className="text-brand-600 hover:underline">Service areas</a>.</p>
-                </div>
-              </div>
-              <div className="mt-5 flex justify-end">
-                <Button onClick={() => toast("Delivery settings saved", "success")}><Save className="h-4 w-4" /> Save settings</Button>
+              <div className="rounded-xl border border-border p-4">
+                <Label>Delivery areas & charges</Label>
+                <p className="text-sm text-zinc-500">Manage delivery areas and charges in <a href="/provider/service-areas" className="text-brand-600 hover:underline">Service areas</a>.</p>
               </div>
             </Card>
           )}
@@ -215,16 +236,7 @@ export default function SettingsPage() {
           {section === "payments" && (
             <Card className="p-5">
               <h2 className="mb-1 font-semibold text-zinc-900">Payout account</h2>
-              <p className="mb-4 text-sm text-zinc-500">Earnings are transferred to this account.</p>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div><Label>Account holder</Label><Input defaultValue="Rajesh Thakor" /></div>
-                <div><Label>Bank name</Label><Input defaultValue="HDFC Bank" /></div>
-                <div><Label>Account number</Label><Input defaultValue="••••••4521" /></div>
-                <div><Label>IFSC</Label><Input defaultValue="HDFC0001234" /></div>
-              </div>
-              <div className="mt-5 flex justify-end">
-                <Button onClick={() => toast("Payout details saved", "success")}><Save className="h-4 w-4" /> Save details</Button>
-              </div>
+              <p className="text-sm text-zinc-500">Payout bank accounts and automated settlements are not yet configured. Payment gateway integration is scheduled for a future phase.</p>
             </Card>
           )}
         </div>

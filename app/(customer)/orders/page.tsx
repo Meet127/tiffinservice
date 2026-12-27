@@ -2,62 +2,74 @@
 
 import Link from "next/link";
 import { ChevronRight, Package } from "lucide-react";
-import { useOrders } from "@/lib/store";
-import { formatINR } from "@/lib/utils";
-import type { Order, OrderStatus } from "@/types";
+import { useApiData } from "@/lib/api/hooks";
+import type { PaginatedResponse } from "@/lib/api/types";
+import { formatDate, formatINR } from "@/lib/utils";
 import { EmptyState } from "@/components/shared/empty-state";
 import { Card } from "@/components/ui/card";
 import { buttonClasses } from "@/components/ui/button";
 import { FoodImage } from "@/components/shared/food-image";
 import { cn } from "@/lib/utils";
 
-const statusStyles: Record<OrderStatus, string> = {
-  confirmed: "bg-blue-50 text-blue-700",
-  preparing: "bg-amber-50 text-amber-700",
-  ready: "bg-emerald-50 text-emerald-700",
-  out_for_delivery: "bg-brand-50 text-brand-700",
-  delivered: "bg-zinc-100 text-zinc-600",
-  cancelled: "bg-red-50 text-red-600",
+type ApiCustomerOrder = {
+  id: string;
+  orderNumber: string;
+  status: string;
+  fulfillment: "DELIVERY" | "PICKUP";
+  serviceDate: string;
+  serviceTime: string | null;
+  total: string | number;
+  providerBusiness: { id: string; slug: string; businessName: string; coverImageUrl?: string | null };
+  _count: { items: number };
 };
 
-const statusLabel: Record<OrderStatus, string> = {
-  confirmed: "Confirmed",
-  preparing: "Preparing",
-  ready: "Ready",
-  out_for_delivery: "Out for delivery",
-  delivered: "Delivered",
-  cancelled: "Cancelled",
+const statusStyles: Record<string, string> = {
+  PLACED: "bg-blue-50 text-blue-700",
+  CONFIRMED: "bg-blue-50 text-blue-700",
+  PREPARING: "bg-amber-50 text-amber-700",
+  READY: "bg-emerald-50 text-emerald-700",
+  OUT_FOR_DELIVERY: "bg-brand-50 text-brand-700",
+  DELIVERED: "bg-zinc-100 text-zinc-600",
+  CANCELLED: "bg-red-50 text-red-600",
+  REFUNDED: "bg-zinc-100 text-zinc-600",
 };
 
-function OrderRow({ order }: { order: Order }) {
+const statusLabel: Record<string, string> = {
+  PLACED: "Placed",
+  CONFIRMED: "Confirmed",
+  PREPARING: "Preparing",
+  READY: "Ready",
+  OUT_FOR_DELIVERY: "Out for delivery",
+  DELIVERED: "Delivered",
+  CANCELLED: "Cancelled",
+  REFUNDED: "Refunded",
+};
+
+function OrderRow({ order }: { order: ApiCustomerOrder }) {
   return (
-    <Link href={`/orders/${order.id}`}>
+    <Link href={`/orders/${order.orderNumber}`}>
       <Card className="flex items-center gap-4 p-4 transition-shadow hover:shadow-md">
         <FoodImage
-          src={order.providerImage}
-          alt={order.providerName}
+          src={order.providerBusiness.coverImageUrl || ""}
+          alt={order.providerBusiness.businessName}
           width={64}
           height={64}
           className="h-16 w-16 shrink-0 rounded-xl"
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="truncate text-sm font-semibold text-zinc-900">{order.providerName}</h3>
-            <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", statusStyles[order.status])}>
-              {statusLabel[order.status]}
+            <h3 className="truncate text-sm font-semibold text-zinc-900">{order.providerBusiness.businessName}</h3>
+            <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", statusStyles[order.status] ?? "bg-zinc-100 text-zinc-600")}>
+              {statusLabel[order.status] ?? order.status}
             </span>
           </div>
           <p className="mt-0.5 text-xs text-zinc-500">
-            #{order.id.toUpperCase()} · {order.items.length} item{order.items.length === 1 ? "" : "s"} ·{" "}
-            {order.fulfillment === "delivery" ? "Delivery" : "Pickup"} · {order.scheduledTime}
-          </p>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {order.items.slice(0, 2).map((i) => i.name).join(", ")}
-            {order.items.length > 2 && ` +${order.items.length - 2} more`}
+            #{order.orderNumber} · {order._count.items} item{order._count.items === 1 ? "" : "s"} ·{" "}
+            {order.fulfillment === "DELIVERY" ? "Delivery" : "Pickup"} · {order.serviceTime || formatDate(order.serviceDate)}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
-          <span className="text-sm font-bold text-zinc-900">{formatINR(order.total)}</span>
+          <span className="text-sm font-bold text-zinc-900">{formatINR(Number(order.total))}</span>
           <ChevronRight className="h-4 w-4 text-zinc-300" />
         </div>
       </Card>
@@ -66,9 +78,36 @@ function OrderRow({ order }: { order: Order }) {
 }
 
 export default function OrdersPage() {
-  const { orders } = useOrders();
-  const active = orders.filter((o) => o.status !== "delivered" && o.status !== "cancelled");
-  const past = orders.filter((o) => o.status === "delivered" || o.status === "cancelled");
+  const { data, loading, error } = useApiData<PaginatedResponse<ApiCustomerOrder>>(
+    "/api/customer/orders",
+    { page: 1, pageSize: 50 }
+  );
+  const orders = data?.data ?? [];
+  const active = orders.filter((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED" && o.status !== "REFUNDED");
+  const past = orders.filter((o) => o.status === "DELIVERED" || o.status === "CANCELLED" || o.status === "REFUNDED");
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+        <h1 className="text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl">My orders</h1>
+        <div className="mt-6 space-y-3">
+          {[1, 2, 3].map((i) => <Card key={i} className="h-24 animate-pulse bg-muted/40 p-4" />)}
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-16 sm:px-6">
+        <EmptyState
+          icon={<Package className="h-14 w-14" />}
+          title="Could not load orders"
+          description={error.message}
+        />
+      </div>
+    );
+  }
 
   if (orders.length === 0) {
     return (

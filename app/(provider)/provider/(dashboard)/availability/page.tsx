@@ -2,26 +2,104 @@
 
 import { useState } from "react";
 import { CalendarX, Users } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
+import { useApiData } from "@/lib/api/hooks";
+import { useActiveProviderBusiness } from "@/lib/provider/use-business";
+import { apiDelete, apiPost, apiPut, getErrorMessage } from "@/lib/api/client";
 import { useToast } from "@/lib/store";
 import { PageHeader, Toggle } from "@/components/provider/shared";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { cn, toISODate, formatDayLabel } from "@/lib/utils";
-import type { AvailabilityConfig } from "@/types/provider";
+
+type AvailabilityApi = {
+  isOpen: boolean;
+  ordersPaused: boolean;
+  breakfastAvailable: boolean;
+  lunchAvailable: boolean;
+  snackAvailable: boolean;
+  dinnerAvailable: boolean;
+  maxOrdersPerDay: number | null;
+  maxOrdersPerSlot: number | null;
+  prepBufferMinutes: number;
+};
+
+type UnavailableDateApi = {
+  id: string;
+  date: string;
+  reason: string | null;
+};
 
 export default function AvailabilityPage() {
-  const { availability, setAvailability } = useProviderStore();
+  const { business } = useActiveProviderBusiness();
+  const { data: availData, refetch: refetchAvail } = useApiData<AvailabilityApi | null>(
+    business ? `/api/provider/businesses/${business.id}/availability` : null
+  );
+  const { data: datesRes, refetch: refetchDates } = useApiData<{ data: UnavailableDateApi[] }>(
+    business ? `/api/provider/businesses/${business.id}/unavailable-dates` : null
+  );
   const { toast } = useToast();
-  const [draft, setDraft] = useState<AvailabilityConfig>(availability);
+
+  const [saving, setSaving] = useState(false);
   const [newDate, setNewDate] = useState("");
+  const [draftOverride, setDraftOverride] = useState<AvailabilityApi | null>(null);
 
-  const toggle = (patch: Partial<AvailabilityConfig>) => setDraft({ ...draft, ...patch });
+  const baseDraft: AvailabilityApi = {
+    isOpen: availData?.isOpen ?? true,
+    ordersPaused: availData?.ordersPaused ?? false,
+    breakfastAvailable: availData?.breakfastAvailable ?? false,
+    lunchAvailable: availData?.lunchAvailable ?? true,
+    snackAvailable: availData?.snackAvailable ?? false,
+    dinnerAvailable: availData?.dinnerAvailable ?? true,
+    maxOrdersPerDay: availData?.maxOrdersPerDay ?? 50,
+    maxOrdersPerSlot: availData?.maxOrdersPerSlot ?? 20,
+    prepBufferMinutes: availData?.prepBufferMinutes ?? 15,
+  };
+  const draft = draftOverride ?? baseDraft;
 
-  const save = () => {
-    setAvailability(draft);
-    toast("Availability settings saved");
+  const unavailableEntries = datesRes?.data ?? [];
+  const unavailableSet = new Set(unavailableEntries.map((d) => d.date.slice(0, 10)));
+
+  const toggle = (patch: Partial<AvailabilityApi>) =>
+    setDraftOverride((prev) => ({ ...(prev ?? baseDraft), ...patch }));
+
+  const save = async () => {
+    if (!business) return;
+    setSaving(true);
+    try {
+      await apiPut(`/api/provider/businesses/${business.id}/availability`, {
+        isOpen: draft.isOpen,
+        ordersPaused: draft.ordersPaused,
+        breakfastAvailable: draft.breakfastAvailable,
+        lunchAvailable: draft.lunchAvailable,
+        snackAvailable: draft.snackAvailable,
+        dinnerAvailable: draft.dinnerAvailable,
+        maxOrdersPerDay: draft.maxOrdersPerDay,
+        maxOrdersPerSlot: draft.maxOrdersPerSlot,
+        prepBufferMinutes: draft.prepBufferMinutes,
+      });
+      refetchAvail();
+      toast("Availability settings saved");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleDate = async (isoDate: string) => {
+    if (!business) return;
+    try {
+      const existing = unavailableEntries.find((d) => d.date.slice(0, 10) === isoDate);
+      if (existing) {
+        await apiDelete(`/api/provider/businesses/${business.id}/unavailable-dates/${existing.id}`);
+      } else {
+        await apiPost(`/api/provider/businesses/${business.id}/unavailable-dates`, { date: isoDate });
+      }
+      refetchDates();
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
   };
 
   const upcoming = Array.from({ length: 10 }, (_, i) => {
@@ -41,17 +119,19 @@ export default function AvailabilityPage() {
       <PageHeader
         title="Availability"
         subtitle="Control when and how customers can order from you"
-        actions={<Button onClick={save}>Save settings</Button>}
+        actions={<Button onClick={save} disabled={saving || !business}>{saving ? "Saving..." : "Save settings"}</Button>}
       />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-4">
           <Card className="p-5">
             <h2 className="mb-3 font-semibold text-zinc-900">Store status</h2>
-            <p className={cn(
-              "mb-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold",
-              draft.isOpen && !draft.ordersPaused ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
-            )}>
+            <p
+              className={cn(
+                "mb-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold",
+                draft.isOpen && !draft.ordersPaused ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+              )}
+            >
               <span className={cn("h-1.5 w-1.5 rounded-full", draft.isOpen && !draft.ordersPaused ? "bg-emerald-500" : "bg-amber-500")} />
               {statusText}
             </p>
@@ -91,11 +171,11 @@ export default function AvailabilityPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <Label>Max orders per day</Label>
-                <Input type="number" min={1} value={draft.maxOrdersPerDay} onChange={(e) => toggle({ maxOrdersPerDay: Number(e.target.value) })} />
+                <Input type="number" min={1} value={draft.maxOrdersPerDay ?? 0} onChange={(e) => toggle({ maxOrdersPerDay: Number(e.target.value) })} />
               </div>
               <div>
                 <Label>Max orders per time slot</Label>
-                <Input type="number" min={1} value={draft.maxOrdersPerSlot} onChange={(e) => toggle({ maxOrdersPerSlot: Number(e.target.value) })} />
+                <Input type="number" min={1} value={draft.maxOrdersPerSlot ?? 0} onChange={(e) => toggle({ maxOrdersPerSlot: Number(e.target.value) })} />
               </div>
             </div>
             <p className="mt-3 text-xs text-zinc-400">
@@ -112,17 +192,11 @@ export default function AvailabilityPage() {
 
           <div className="mb-4 flex flex-wrap gap-1.5">
             {upcoming.map((d) => {
-              const unavailable = draft.unavailableDates.includes(d);
+              const unavailable = unavailableSet.has(d);
               return (
                 <button
                   key={d}
-                  onClick={() =>
-                    toggle({
-                      unavailableDates: unavailable
-                        ? draft.unavailableDates.filter((x) => x !== d)
-                        : [...draft.unavailableDates, d].sort(),
-                    })
-                  }
+                  onClick={() => toggleDate(d)}
                   className={cn(
                     "rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors",
                     unavailable
@@ -138,12 +212,11 @@ export default function AvailabilityPage() {
           </div>
 
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (newDate && !draft.unavailableDates.includes(newDate)) {
-                toggle({ unavailableDates: [...draft.unavailableDates, newDate].sort() });
-                setNewDate("");
-              }
+              if (!newDate || unavailableSet.has(newDate)) return;
+              await toggleDate(newDate);
+              setNewDate("");
             }}
             className="flex items-end gap-2"
           >
@@ -151,19 +224,22 @@ export default function AvailabilityPage() {
               <Label>Add a date</Label>
               <Input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} className="w-44" />
             </div>
-            <Button size="sm" variant="outline" type="submit">Add</Button>
+            <Button size="sm" variant="outline" type="submit" disabled={!business}>Add</Button>
           </form>
 
-          {draft.unavailableDates.length > 0 && (
+          {unavailableEntries.length > 0 && (
             <div className="mt-4 border-t border-border pt-3">
               <p className="mb-2 text-xs font-medium text-zinc-500">Marked unavailable:</p>
               <div className="flex flex-wrap gap-1.5">
-                {draft.unavailableDates.map((d) => (
-                  <span key={d} className="flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-600">
-                    {new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
-                    <button onClick={() => toggle({ unavailableDates: draft.unavailableDates.filter((x) => x !== d) })} aria-label="Remove">×</button>
-                  </span>
-                ))}
+                {unavailableEntries.map((entry) => {
+                  const d = entry.date.slice(0, 10);
+                  return (
+                    <span key={entry.id} className="flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-600">
+                      {new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                      <button onClick={() => toggleDate(d)} aria-label="Remove">×</button>
+                    </span>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -16,62 +16,157 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useProviderStore } from "@/lib/provider/store";
-import {
-  providerCustomersSeed,
-  providerSubsSeed,
-  weeklyOrdersSeed,
-  weeklyRevenueSeed,
-} from "@/lib/provider/mock-data";
-import { formatINR, formatDate } from "@/lib/utils";
+import { useApiData, useSessionUser } from "@/lib/api/hooks";
+import { useActiveProviderBusiness } from "@/lib/provider/use-business";
+import { apiPut, getErrorMessage } from "@/lib/api/client";
+import { formatINR, formatDate, toISODate, cn } from "@/lib/utils";
 import { PageHeader, StatCard, StatusBadge, BarChart, LineChart } from "@/components/provider/shared";
 import { FoodImage } from "@/components/shared/food-image";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useToast } from "@/lib/store";
-import { cn } from "@/lib/utils";
-import { toISODate } from "@/lib/utils";
+
+type ProviderDashboardApi = {
+  totals: {
+    businesses: number;
+    foodItems: number;
+    publishedMenus: number;
+    activePlans: number;
+  };
+};
+
+type ProviderOrderItem = {
+  id: string;
+  itemNameSnapshot?: string;
+  quantity: number;
+  unitPrice: string | number;
+  foodItem?: { id: string; name?: string; imageUrl?: string | null } | null;
+};
+
+type ProviderOrderRow = {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentStatus?: string;
+  fulfillmentType: string;
+  scheduledDate: string | null;
+  scheduledSlot: string | null;
+  totalAmount: string | number;
+  placedAt: string;
+  customer?: { name?: string | null; email?: string | null } | null;
+  items: ProviderOrderItem[];
+};
+
+type ProviderSubRow = {
+  id: string;
+  status: string;
+  mealsPerDay?: number;
+  nextDeliveryDate?: string | null;
+  plan?: { name?: string | null } | null;
+  customer?: { name?: string | null } | null;
+};
+
+type AvailabilityApi = {
+  isOpen: boolean;
+  ordersPaused: boolean;
+};
+
+function mapOrderStatusToBadge(status: string): string {
+  const s = status.toUpperCase();
+  if (s === "PLACED" || s === "PENDING") return "new";
+  if (s === "CONFIRMED" || s === "ACCEPTED") return "accepted";
+  if (s === "PREPARING") return "preparing";
+  if (s === "READY" || s === "OUT_FOR_DELIVERY") return "ready";
+  if (s === "DELIVERED" || s === "COMPLETED") return "delivered";
+  if (s === "CANCELLED" || s === "REJECTED") return "cancelled";
+  return "new";
+}
 
 export default function ProviderDashboardPage() {
-  const { orders, availability, setAvailability, profile, menuItems } = useProviderStore();
+  const { user } = useSessionUser();
+  const { business } = useActiveProviderBusiness();
   const { toast } = useToast();
 
+  const { data: dashData } = useApiData<ProviderDashboardApi>("/api/provider/dashboard");
+  const { data: ordersRes } = useApiData<{ data: ProviderOrderRow[] }>("/api/provider/orders?page=1&pageSize=50");
+  const { data: subsRes } = useApiData<{ data: ProviderSubRow[] }>("/api/provider/subscriptions?page=1&pageSize=50");
+  const { data: availData, refetch: refetchAvail } = useApiData<AvailabilityApi>(
+    business ? `/api/provider/businesses/${business.id}/availability` : null
+  );
+
+  const orders = ordersRes?.data ?? [];
+  const subs = subsRes?.data ?? [];
+  const isOpen = availData?.isOpen ?? business?.isPublished ?? true;
+  const ordersPaused = availData?.ordersPaused ?? false;
+
   const today = toISODate(new Date());
-  const todayOrders = orders.filter((o) => o.scheduledDate === today);
-  const pendingOrders = orders.filter((o) => ["new", "accepted", "preparing"].includes(o.status));
-  const completedToday = todayOrders.filter((o) => o.status === "delivered").length;
-  const todayEarnings = todayOrders.filter((o) => o.paymentStatus === "paid").reduce((s, o) => s + o.total, 0);
-  const monthlyEarnings = 48650;
-  const activeSubs = providerSubsSeed.filter((s) => s.status === "active").length;
+  const todayOrders = orders.filter((o) => (o.scheduledDate ?? o.placedAt).slice(0, 10) === today);
+  const pendingOrders = orders.filter((o) =>
+    ["PLACED", "PENDING", "CONFIRMED", "ACCEPTED", "PREPARING"].includes(o.status.toUpperCase())
+  );
+  const completedToday = todayOrders.filter((o) =>
+    ["DELIVERED", "COMPLETED"].includes(o.status.toUpperCase())
+  ).length;
+  const activeSubs = subs.filter((s) => s.status.toUpperCase() === "ACTIVE").length;
+  const uniqueCustomerCount = new Set(
+    [...orders.map((o) => o.customer?.email || o.customer?.name), ...subs.map((s) => s.customer?.name)].filter(Boolean)
+  ).size;
 
   const recentOrders = [...orders].sort((a, b) => b.placedAt.localeCompare(a.placedAt)).slice(0, 6);
-  const upcomingMeals = providerSubsSeed
-    .filter((s) => s.status === "active")
-    .slice(0, 5);
+  const upcomingMeals = subs.filter((s) => s.status.toUpperCase() === "ACTIVE").slice(0, 5);
 
-  // popular items by order frequency
+  // Build real 7-day chart series from live orders
+  const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (6 - i));
+    const iso = toISODate(d);
+    const dayOrders = orders.filter((o) => o.placedAt.slice(0, 10) === iso);
+    return {
+      label: d.toLocaleDateString("en-IN", { weekday: "short" }),
+      count: dayOrders.length,
+      value: dayOrders.reduce((s, o) => s + Number(o.totalAmount ?? 0), 0),
+    };
+  });
+  const weeklyOrdersData = last7Days.map((d) => ({ label: d.label, value: d.count }));
+  const weeklyOrderValueData = last7Days.map((d) => ({ label: d.label, value: d.value }));
+
+  // Popular items by order frequency
   const popularity = new Map<string, { name: string; count: number; revenue: number }>();
   orders.forEach((o) =>
     o.items.forEach((i) => {
-      const cur = popularity.get(i.foodId) ?? { name: i.name, count: 0, revenue: 0 };
+      const key = i.foodItem?.id ?? i.itemNameSnapshot ?? i.id;
+      const name = i.foodItem?.name ?? i.itemNameSnapshot ?? "Item";
+      const cur = popularity.get(key) ?? { name, count: 0, revenue: 0 };
       cur.count += i.quantity;
-      cur.revenue += i.price * i.quantity;
-      popularity.set(i.foodId, cur);
+      cur.revenue += Number(i.unitPrice ?? 0) * i.quantity;
+      popularity.set(key, cur);
     })
   );
   const topItems = [...popularity.values()].sort((a, b) => b.count - a.count).slice(0, 5);
   const maxCount = topItems[0]?.count ?? 1;
 
-  const togglePause = () => {
-    setAvailability({ ...availability, ordersPaused: !availability.ordersPaused });
-    toast(availability.ordersPaused ? "Order intake resumed" : "Orders paused temporarily", "info");
+  const togglePause = async () => {
+    if (!business) return;
+    const nextPaused = !ordersPaused;
+    try {
+      await apiPut(`/api/provider/businesses/${business.id}/availability`, {
+        isOpen,
+        ordersPaused: nextPaused,
+      });
+      refetchAvail();
+      toast(nextPaused ? "Orders paused temporarily" : "Order intake resumed", "info");
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
   };
+
+  const firstName = user?.name?.split(" ")[0] ?? "Provider";
 
   return (
     <div>
       <PageHeader
-        title={`Namaste, ${profile.ownerName.split(" ")[0]}!`}
-        subtitle={`${profile.businessName} · ${formatDate(today)}`}
+        title={`Namaste, ${firstName}!`}
+        subtitle={`${business?.businessName ?? "Your kitchen"} · ${formatDate(today)}`}
         actions={
           <>
             <Link href="/provider/menu/add" className={buttonClasses({ variant: "outline" })}>
@@ -88,30 +183,35 @@ export default function ProviderDashboardPage() {
       <Card
         className={cn(
           "mb-6 flex flex-wrap items-center justify-between gap-3 border p-4",
-          availability.isOpen && !availability.ordersPaused
+          isOpen && !ordersPaused
             ? "border-emerald-200 bg-emerald-50/50"
             : "border-amber-200 bg-amber-50/50"
         )}
       >
         <div className="flex items-center gap-3">
-          <span className={cn("flex h-10 w-10 items-center justify-center rounded-full", availability.isOpen && !availability.ordersPaused ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700")}>
-            {availability.isOpen && !availability.ordersPaused ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+          <span
+            className={cn(
+              "flex h-10 w-10 items-center justify-center rounded-full",
+              isOpen && !ordersPaused ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+            )}
+          >
+            {isOpen && !ordersPaused ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
           </span>
           <div>
             <p className="text-sm font-semibold text-zinc-900">
-              {availability.isOpen && !availability.ordersPaused ? "Accepting orders" : "Orders paused"}
+              {isOpen && !ordersPaused ? "Accepting orders" : "Orders paused"}
             </p>
             <p className="text-xs text-zinc-500">
-              {availability.isOpen && !availability.ordersPaused
-                ? `${todayOrders.length} orders scheduled today · ${menuItems.filter((m) => m.isAvailable).length} items live`
+              {isOpen && !ordersPaused
+                ? `${todayOrders.length} orders scheduled today · ${dashData?.totals.foodItems ?? 0} menu items`
                 : "Customers can't place new orders right now"}
             </p>
           </div>
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={togglePause}>
-            {availability.ordersPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-            {availability.ordersPaused ? "Resume orders" : "Pause orders"}
+          <Button size="sm" variant="outline" onClick={togglePause} disabled={!business}>
+            {ordersPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            {ordersPaused ? "Resume orders" : "Pause orders"}
           </Button>
           <Link href="/provider/availability" className={buttonClasses({ size: "sm", variant: "ghost" })}>
             Manage <ArrowRight className="h-3.5 w-3.5" />
@@ -123,10 +223,10 @@ export default function ProviderDashboardPage() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <StatCard icon={ClipboardList} label="Today's orders" value={String(todayOrders.length)} sub={`${pendingOrders.length} pending`} href="/provider/orders" accent="blue" />
         <StatCard icon={Package} label="Completed today" value={String(completedToday)} href="/provider/orders" accent="emerald" />
-        <StatCard icon={IndianRupee} label="Today's earnings" value={formatINR(todayEarnings)} accent="brand" />
-        <StatCard icon={TrendingUp} label="Monthly earnings" value={formatINR(monthlyEarnings)} sub="commission deducted" href="/provider/earnings" accent="violet" />
+        <StatCard icon={IndianRupee} label="Today's earnings" value="Pending" sub="Payments not live" accent="brand" />
+        <StatCard icon={TrendingUp} label="Monthly earnings" value="Pending" sub="Payments not live" href="/provider/earnings" accent="violet" />
         <StatCard icon={Crown} label="Active subscriptions" value={String(activeSubs)} href="/provider/subscriptions" accent="amber" />
-        <StatCard icon={Users} label="Total customers" value={String(providerCustomersSeed.length)} href="/provider/customers" accent="blue" />
+        <StatCard icon={Users} label="Total customers" value={String(uniqueCustomerCount)} href="/provider/customers" accent="blue" />
       </div>
 
       {/* Charts */}
@@ -136,14 +236,14 @@ export default function ProviderDashboardPage() {
             <h3 className="font-semibold text-zinc-900">Weekly orders</h3>
             <span className="text-xs text-zinc-400">Last 7 days</span>
           </div>
-          <BarChart data={weeklyOrdersSeed} formatValue={(v) => `${v}`} />
+          <BarChart data={weeklyOrdersData} formatValue={(v) => `${v}`} />
         </Card>
         <Card className="p-5">
           <div className="mb-4 flex items-center justify-between">
-            <h3 className="font-semibold text-zinc-900">Weekly revenue</h3>
-            <span className="text-xs text-zinc-400">Gross</span>
+            <h3 className="font-semibold text-zinc-900">Weekly order value</h3>
+            <span className="text-xs text-zinc-400">Unpaid / placed orders</span>
           </div>
-          <LineChart data={weeklyRevenueSeed} formatValue={(v) => `₹${(v / 1000).toFixed(1)}k`} />
+          <LineChart data={weeklyOrderValueData} formatValue={(v) => `₹${(v / 1000).toFixed(1)}k`} />
         </Card>
       </div>
 
@@ -154,23 +254,27 @@ export default function ProviderDashboardPage() {
             <h3 className="font-semibold text-zinc-900">Recent orders</h3>
             <Link href="/provider/orders" className="text-sm font-medium text-brand-600 hover:underline">View all</Link>
           </div>
-          <div className="divide-y divide-border">
-            {recentOrders.map((o) => (
-              <Link key={o.id} href={`/provider/orders/${o.id}`} className="flex items-center gap-3 py-3 hover:bg-muted/30 -mx-2 px-2 rounded-lg">
-                <FoodImage src={o.items[0]?.image ?? ""} alt={o.customerName} width={44} height={44} className="h-11 w-11 rounded-lg" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-zinc-900">#{o.orderNumber} · {o.customerName}</p>
-                  <p className="text-xs text-zinc-500">
-                    {o.items.length} item{o.items.length > 1 ? "s" : ""} · {o.fulfillment === "delivery" ? "Delivery" : "Pickup"} · {o.scheduledTime}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm font-bold text-zinc-900">{formatINR(o.total)}</p>
-                  <StatusBadge status={o.status} />
-                </div>
-              </Link>
-            ))}
-          </div>
+          {recentOrders.length === 0 ? (
+            <p className="py-6 text-center text-sm text-zinc-500">No orders yet.</p>
+          ) : (
+            <div className="divide-y divide-border">
+              {recentOrders.map((o) => (
+                <Link key={o.id} href={`/provider/orders/${o.id}`} className="-mx-2 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-muted/30">
+                  <FoodImage src={o.items[0]?.foodItem?.imageUrl ?? ""} alt={o.customer?.name ?? "Order"} width={44} height={44} className="h-11 w-11 rounded-lg" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-zinc-900">#{o.orderNumber} · {o.customer?.name ?? "Customer"}</p>
+                    <p className="text-xs text-zinc-500">
+                      {o.items.length} item{o.items.length > 1 ? "s" : ""} · {o.fulfillmentType === "DELIVERY" ? "Delivery" : "Pickup"} · {o.scheduledSlot ?? "Flexible"}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-bold text-zinc-900">{formatINR(Number(o.totalAmount ?? 0))}</p>
+                    <StatusBadge status={mapOrderStatusToBadge(o.status)} />
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
         </Card>
 
         {/* Right column */}
@@ -181,35 +285,45 @@ export default function ProviderDashboardPage() {
               <h3 className="font-semibold text-zinc-900">Upcoming meals</h3>
               <Link href="/provider/subscriptions" className="text-xs font-medium text-brand-600 hover:underline">All</Link>
             </div>
-            <div className="space-y-2.5">
-              {upcomingMeals.map((s) => (
-                <div key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-zinc-900">{s.customerName}</p>
-                    <p className="truncate text-xs text-zinc-500">{s.planName} · {s.mealsPerDay} meal{s.mealsPerDay > 1 ? "s" : ""}</p>
+            {upcomingMeals.length === 0 ? (
+              <p className="py-3 text-xs text-zinc-500">No active subscriptions yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {upcomingMeals.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-zinc-900">{s.customer?.name ?? "Customer"}</p>
+                      <p className="truncate text-xs text-zinc-500">{s.plan?.name ?? "Subscription Plan"}</p>
+                    </div>
+                    <span className="shrink-0 text-xs font-medium text-zinc-500">
+                      {s.nextDeliveryDate ? formatDate(s.nextDeliveryDate) : "—"}
+                    </span>
                   </div>
-                  <span className="shrink-0 text-xs font-medium text-zinc-500">{s.nextDelivery ? formatDate(s.nextDelivery) : "—"}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           {/* Popular items */}
           <Card className="p-5">
             <h3 className="mb-3 font-semibold text-zinc-900">Popular items</h3>
-            <div className="space-y-3">
-              {topItems.map((item, i) => (
-                <div key={i}>
-                  <div className="mb-1 flex justify-between text-xs">
-                    <span className="truncate font-medium text-zinc-700">{item.name}</span>
-                    <span className="text-zinc-400">{item.count} sold</span>
+            {topItems.length === 0 ? (
+              <p className="py-3 text-xs text-zinc-500">No sales data yet.</p>
+            ) : (
+              <div className="space-y-3">
+                {topItems.map((item, i) => (
+                  <div key={i}>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <span className="truncate font-medium text-zinc-700">{item.name}</span>
+                      <span className="text-zinc-400">{item.count} sold</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100">
+                      <div className="h-full rounded-full bg-brand-400" style={{ width: `${(item.count / maxCount) * 100}%` }} />
+                    </div>
                   </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100">
-                    <div className="h-full rounded-full bg-brand-400" style={{ width: `${(item.count / maxCount) * 100}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           {/* Quick actions */}

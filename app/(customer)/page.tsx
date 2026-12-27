@@ -1,6 +1,11 @@
+"use client";
+
 import Link from "next/link";
 import { Bike, CalendarDays, ChefHat, Clock3, ShieldCheck, UtensilsCrossed } from "lucide-react";
-import { categories, foodItems, providers, testimonials } from "@/lib/mock-data";
+import { testimonials } from "@/lib/mock-data";
+import { useApiData } from "@/lib/api/hooks";
+import type { PaginatedResponse } from "@/lib/api/types";
+import { mapApiFoodToUi, mapApiProviderToUi, type ApiFoodItem, type ApiProviderSummary } from "@/lib/api/mappers";
 import { ProviderCard } from "@/components/providers/provider-card";
 import { FoodCard } from "@/components/food/food-card";
 import { FoodImage } from "@/components/shared/food-image";
@@ -9,9 +14,6 @@ import { Badge } from "@/components/ui/badge";
 import { buttonClasses } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { SectionHeader, SeeAllLink } from "@/components/shared/section-header";
-
-const popularFoods = foodItems.filter((f) => f.isPopular || f.isBestSeller).slice(0, 6);
-const nearbyProviders = providers.slice(0, 4);
 
 const howItWorks = [
   {
@@ -60,6 +62,14 @@ const subscriptionHighlights = [
 ];
 
 export default function HomePage() {
+  const { data: catRes } = useApiData<{ data: Array<{ id: string; name: string; slug: string; imageUrl: string | null }> }>("/api/food/categories");
+  const { data: provRes } = useApiData<PaginatedResponse<ApiProviderSummary>>("/api/providers", { page: 1, pageSize: 4, sort: "rating" });
+  const { data: foodRes } = useApiData<PaginatedResponse<ApiFoodItem>>("/api/food/items", { page: 1, pageSize: 6, sort: "popular" });
+
+  const categories = (catRes?.data ?? []).map((c) => ({ name: c.name, slug: c.slug, image: c.imageUrl || "" }));
+  const nearbyProviders = (provRes?.data ?? []).map((p) => mapApiProviderToUi(p));
+  const popularFoods = (foodRes?.data ?? []).map((f) => mapApiFoodToUi(f));
+
   return (
     <div>
       {/* ------------------------------- Hero ------------------------------- */}
@@ -99,7 +109,7 @@ export default function HomePage() {
           <div className="relative animate-fade-up" style={{ animationDelay: "150ms" }}>
             <div className="relative aspect-[4/3] overflow-hidden rounded-3xl shadow-2xl">
               <FoodImage
-                src={categories[0].image}
+                src={categories[0]?.image || ""}
                 alt="Homestyle Gujarati thali"
                 fill
                 priority
@@ -127,8 +137,8 @@ export default function HomePage() {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
           {categories.map((c) => (
             <Link
-              key={c.name}
-              href={`/explore?category=${encodeURIComponent(c.name)}`}
+              key={c.slug}
+              href={`/explore?category=${encodeURIComponent(c.slug)}`}
               className="group flex flex-col items-center gap-2"
             >
               <div className="relative h-20 w-20 overflow-hidden rounded-full border-2 border-white shadow-md transition-transform group-hover:scale-105 sm:h-24 sm:w-24">
