@@ -1,6 +1,13 @@
 import "dotenv/config";
+import bcrypt from "bcryptjs";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { LocationStatus, LocationType, PrismaClient } from "../generated/prisma/client";
+import {
+  AccountStatus,
+  LocationStatus,
+  LocationType,
+  PrismaClient,
+  UserRoleType,
+} from "../generated/prisma/client";
 
 const foodCategories = [
   {
@@ -406,6 +413,62 @@ async function main() {
         });
       }
     }
+
+    const superAdminRole = await prisma.adminRole.findUniqueOrThrow({
+      where: { name: "SUPER_ADMIN" },
+      select: { id: true },
+    });
+
+    const adminEmail = (process.env.SEED_ADMIN_EMAIL?.trim() || "meetadmin@yopmail.com").toLowerCase();
+    const adminPassword = process.env.SEED_ADMIN_PASSWORD || "qwertyuiop";
+    const adminName = process.env.SEED_ADMIN_NAME?.trim() || "Meet Admin";
+    const passwordHash = await bcrypt.hash(adminPassword, 12);
+
+    const adminUser = await prisma.user.upsert({
+      where: { email: adminEmail },
+      update: {
+        name: adminName,
+        passwordHash,
+        status: AccountStatus.ACTIVE,
+        emailVerifiedAt: new Date(),
+      },
+      create: {
+        email: adminEmail,
+        name: adminName,
+        passwordHash,
+        status: AccountStatus.ACTIVE,
+        emailVerifiedAt: new Date(),
+      },
+    });
+
+    await prisma.userRole.upsert({
+      where: {
+        userId_role: {
+          userId: adminUser.id,
+          role: UserRoleType.ADMIN,
+        },
+      },
+      update: {},
+      create: {
+        userId: adminUser.id,
+        role: UserRoleType.ADMIN,
+      },
+    });
+
+    await prisma.adminProfile.upsert({
+      where: { userId: adminUser.id },
+      update: {
+        adminRoleId: superAdminRole.id,
+        status: AccountStatus.ACTIVE,
+      },
+      create: {
+        userId: adminUser.id,
+        adminRoleId: superAdminRole.id,
+        status: AccountStatus.ACTIVE,
+      },
+    });
+
+    console.log(`Seeded SUPER_ADMIN account: ${adminEmail}`);
   } finally {
     await prisma.$disconnect();
   }
