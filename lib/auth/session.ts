@@ -1,3 +1,4 @@
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
 import { createHash, randomBytes } from "crypto";
@@ -98,6 +99,7 @@ export async function getSessionUser() {
   const token = await getSessionToken();
   if (!token) return null;
 
+  await io();
   const session = await prisma.session.findFirst({
     where: { tokenHash: hashToken(token), revokedAt: null, expiresAt: { gt: new Date() } },
     include: { user: { select: userSelect } },
