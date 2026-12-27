@@ -8,6 +8,7 @@ import { setSessionCookie } from "@/lib/auth/session";
 import { getClientIp, rateLimit } from "@/lib/auth/rate-limit";
 import { isRecord, isValidEmail, isValidPassword, isValidPhone, normalizeEmail, normalizePhone, slugify, str } from "@/lib/auth/validation";
 import { handleAuthError, jsonError } from "@/lib/auth/http";
+import { notifyWelcomeRegistration } from "@/lib/notifications/events";
 
 const businessTypes: Record<string, BusinessType> = {
   home_kitchen: BusinessType.HOME_KITCHEN,
@@ -91,6 +92,7 @@ export async function POST(request: NextRequest) {
     });
 
     const session = await createSessionForRequest(created.id, request, rememberMe);
+    await notifyWelcomeRegistration({ userId: created.id, email, name: ownerName, role: "PROVIDER" });
     const user = await getPublicUser(created.id);
     const response = NextResponse.json({ user }, { status: 201 });
     setSessionCookie(response, session.token, session.maxAge);

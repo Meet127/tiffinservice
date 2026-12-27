@@ -5,6 +5,11 @@ import { isRecord, str } from "@/lib/auth/validation";
 import { generateOrderNumber } from "@/lib/customer/cart";
 import { parseFulfillmentMode, type AddressSnapshot } from "@/lib/customer/checkout";
 import {
+  notifySubscriptionEvent,
+  notifySubscriptionMealEvent,
+  notifySubscriptionPurchased,
+} from "@/lib/notifications/events";
+import {
   DayOfWeek,
   FulfillmentMode,
   MealType,
@@ -332,8 +337,10 @@ export async function purchaseSubscription(userId: string, body: unknown) {
   if (typeof created === "object" && created !== null && "duplicate" in created && created.duplicate) {
     return { subscription: await getSubscriptionDetail(created.id), duplicate: true };
   }
+  const newId = (created as { id: string }).id;
+  await notifySubscriptionPurchased(newId);
   return {
-    subscription: await getSubscriptionDetail((created as { id: string }).id),
+    subscription: await getSubscriptionDetail(newId),
     duplicate: false,
   };
 }
@@ -506,7 +513,7 @@ async function recomputeNextServiceDate(tx: Prisma.TransactionClient, subscripti
  * schedule. Idempotent for already-ACTIVE subscriptions.
  */
 export async function activateSubscription(subscriptionId: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const sub = await tx.subscription.findUnique({
       where: { id: subscriptionId },
       select: subscriptionScheduleSelect,
@@ -531,6 +538,11 @@ export async function activateSubscription(subscriptionId: string) {
     await recomputeNextServiceDate(tx, sub.id);
     return { id: sub.id, status: SubscriptionStatus.ACTIVE, activated: true };
   });
+
+  if (result.activated) {
+    await notifySubscriptionEvent({ subscriptionId: result.id, event: "ACTIVATED", actorRole: "SYSTEM" });
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +840,7 @@ export async function skipSubscriptionMeal(
     select: {
       id: true,
       customerId: true,
+      providerBusinessId: true,
       status: true,
       planMaxSkipsPerWeek: true,
     },
@@ -905,7 +918,18 @@ export async function skipSubscriptionMeal(
       where: { id: sub.id },
       data: { skippedMeals: { increment: 1 } },
     });
-    return { ok: true, serviceDate, mealType };
+    return { ok: true, serviceDate, mealType, mealId: meal.id, providerBusinessId: sub.providerBusinessId };
+  }).then(async (res) => {
+    await notifySubscriptionMealEvent({
+      subscriptionId: sub.id,
+      mealId: res.mealId,
+      customerId: userId,
+      providerBusinessId: res.providerBusinessId,
+      mealType: res.mealType,
+      serviceDate: res.serviceDate,
+      event: "SKIPPED",
+    });
+    return { ok: res.ok, serviceDate: res.serviceDate, mealType: res.mealType };
   });
 }
 
@@ -1039,6 +1063,12 @@ export async function pauseSubscription(
     await recomputeNextServiceDate(tx, sub.id);
     return created;
   });
+  await notifySubscriptionEvent({
+    subscriptionId: sub.id,
+    event: "PAUSED",
+    dedupeSuffix: pause.id,
+    actorRole: "CUSTOMER",
+  });
   return { pause, subscription: await getSubscriptionDetail(sub.id) };
 }
 
@@ -1128,6 +1158,12 @@ export async function resumeSubscription(
     await resyncMealScheduleStates(tx, fresh);
     await recomputeNextServiceDate(tx, sub.id);
   });
+  await notifySubscriptionEvent({
+    subscriptionId: sub.id,
+    event: "RESUMED",
+    dedupeSuffix: utcToday().toISOString().slice(0, 10),
+    actorRole: "CUSTOMER",
+  });
   return { subscription: await getSubscriptionDetail(sub.id) };
 }
 
@@ -1199,6 +1235,11 @@ export async function cancelSubscription(
     });
     if (updated.count !== 1) throw conflict("Subscription status changed; cancellation rejected");
     await applyTerminalSubscriptionState(tx, sub.id);
+  });
+  await notifySubscriptionEvent({
+    subscriptionId: sub.id,
+    event: "CANCELLED",
+    actorRole: "CUSTOMER",
   });
   return { subscription: await getSubscriptionDetail(sub.id), cancelled: true };
 }
@@ -1292,6 +1333,26 @@ export async function processSubscriptionLifecycle() {
         await applyTerminalSubscriptionState(tx, id);
         result.expired += 1;
       }
+    });
+    await notifySubscriptionEvent({ subscriptionId: id, event: "EXPIRED", actorRole: "SYSTEM" });
+  }
+
+  // Notify customers about subscriptions expiring within the next 2 days.
+  const expiringSoonUpper = addDaysUtc(today, 2);
+  const expiringSoon = await prisma.subscription.findMany({
+    where: {
+      status: { in: [SubscriptionStatus.ACTIVE, SubscriptionStatus.PAUSED] },
+      endDate: { gte: today, lte: expiringSoonUpper },
+    },
+    select: { id: true, endDate: true },
+    take: 500,
+  });
+  for (const row of expiringSoon) {
+    await notifySubscriptionEvent({
+      subscriptionId: row.id,
+      event: "EXPIRING",
+      dedupeSuffix: row.endDate ? row.endDate.toISOString().slice(0, 10) : undefined,
+      actorRole: "SYSTEM",
     });
   }
 

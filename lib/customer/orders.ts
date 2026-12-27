@@ -20,6 +20,7 @@ import {
 } from "@/lib/customer/checkout";
 import { parsePageParams } from "@/lib/customer/validation";
 import { dateRangeParams, enumParam, searchString } from "@/lib/admin/shared";
+import { notifyOrderPlaced, notifyOrderStatusChanged } from "@/lib/notifications/events";
 
 const ORDER_STATUSES = new Set(Object.values(OrderStatus) as string[]);
 const FULFILLMENT_MODES = new Set(Object.values(FulfillmentMode) as string[]);
@@ -324,7 +325,9 @@ export async function placeOrder(userId: string, body: unknown) {
   if (typeof created === "object" && created !== null && "duplicate" in created) {
     return { order: await getOrderDetail(created.id), duplicate: true };
   }
-  return { order: await getOrderDetail(created as string), duplicate: false };
+  const orderId = created as string;
+  await notifyOrderPlaced(orderId);
+  return { order: await getOrderDetail(orderId), duplicate: false };
 }
 
 export async function listCustomerOrders(userId: string, searchParams: URLSearchParams) {
@@ -447,6 +450,13 @@ export async function cancelCustomerOrder(userId: string, idOrNumber: string, bo
         data: { usedCount: { decrement: 1 } },
       });
     }
+  });
+
+  await notifyOrderStatusChanged({
+    orderId: order.id,
+    status: OrderStatus.CANCELLED,
+    actorRole: "CUSTOMER",
+    note: reason,
   });
 
   return getOrderDetail(order.id);

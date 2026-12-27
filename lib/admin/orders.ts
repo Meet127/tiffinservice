@@ -12,6 +12,7 @@ import {
 import { optionalStringField } from "@/lib/admin/shared";
 import { isRecord } from "@/lib/auth/validation";
 import { syncSubscriptionMealsForOrder } from "@/lib/subscriptions/service";
+import { notifyOrderStatusChanged } from "@/lib/notifications/events";
 
 const ORDER_STATUSES = new Set(Object.values(OrderStatus) as string[]);
 
@@ -207,5 +208,11 @@ export async function updateOrderStatus(id: string, adminUserId: string, body: u
 
   // Keep linked subscription meals in sync with the order lifecycle.
   await syncSubscriptionMealsForOrder(order.id);
+  await notifyOrderStatusChanged({
+    orderId: order.id,
+    status,
+    actorRole: "ADMIN",
+    note: note ?? null,
+  });
   return updated;
 }

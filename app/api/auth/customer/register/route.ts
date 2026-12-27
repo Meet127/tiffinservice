@@ -7,6 +7,7 @@ import { setSessionCookie } from "@/lib/auth/session";
 import { getClientIp, rateLimit } from "@/lib/auth/rate-limit";
 import { isRecord, isValidEmail, isValidPassword, isValidPhone, normalizeEmail, normalizePhone, str } from "@/lib/auth/validation";
 import { handleAuthError, jsonError } from "@/lib/auth/http";
+import { notifyWelcomeRegistration } from "@/lib/notifications/events";
 
 export async function POST(request: NextRequest) {
   try {
@@ -47,6 +48,7 @@ export async function POST(request: NextRequest) {
     });
 
     const session = await createSessionForRequest(created.id, request, rememberMe);
+    await notifyWelcomeRegistration({ userId: created.id, email, name, role: "CUSTOMER" });
     const user = await getPublicUser(created.id);
     const response = NextResponse.json({ user }, { status: 201 });
     setSessionCookie(response, session.token, session.maxAge);

@@ -8,6 +8,9 @@ import {
 import { parsePageParams, paginated } from "@/lib/admin/shared";
 import { optionalStringField, requireBody } from "@/lib/admin/shared";
 import { isRecord } from "@/lib/auth/validation";
+import { notifyProviderVerificationOutcome } from "@/lib/notifications/events";
+import { getStorageAdapter } from "@/lib/storage/adapter";
+import { isManagedStorageKey } from "@/lib/storage/validation";
 
 const VERIFICATION_STATUSES = new Set([
   "UNSUBMITTED",
@@ -189,6 +192,13 @@ export async function approveProvider(idOrSlug: string, adminUserId: string, bod
       data: { status: ProviderStatus.APPROVED, isPublished: true, publishedAt: now },
       select: { id: true, slug: true, businessName: true, status: true, isPublished: true },
     });
+  }).then(async (updated) => {
+    await notifyProviderVerificationOutcome({
+      businessId: updated.id,
+      businessName: updated.businessName,
+      outcome: "VERIFIED",
+    });
+    return updated;
   });
 }
 
@@ -227,6 +237,14 @@ export async function rejectProvider(idOrSlug: string, adminUserId: string, body
       data: { status: ProviderStatus.REJECTED, isPublished: false },
       select: { id: true, slug: true, businessName: true, status: true, isPublished: true },
     });
+  }).then(async (updated) => {
+    await notifyProviderVerificationOutcome({
+      businessId: updated.id,
+      businessName: updated.businessName,
+      outcome: "REJECTED",
+      note: reason,
+    });
+    return updated;
   });
 }
 
@@ -241,7 +259,7 @@ export async function requestVerificationInfo(idOrSlug: string, adminUserId: str
   if (!business.verification) throw conflict("No verification request exists for this provider");
   assertPending(business.verification.status);
 
-  return prisma.providerVerification.update({
+  const updated = await prisma.providerVerification.update({
     where: { id: business.verification.id },
     data: {
       status: ProviderVerificationStatus.INFO_REQUESTED,
@@ -252,6 +270,17 @@ export async function requestVerificationInfo(idOrSlug: string, adminUserId: str
     },
     select: verificationSelect,
   });
+  const businessInfo = await prisma.providerBusiness.findUnique({
+    where: { id: business.id },
+    select: { businessName: true },
+  });
+  await notifyProviderVerificationOutcome({
+    businessId: business.id,
+    businessName: businessInfo?.businessName ?? business.slug,
+    outcome: "INFO_REQUESTED",
+    note: notes,
+  });
+  return updated;
 }
 
 const DOCUMENT_REVIEW_STATUSES = new Set<string>(["APPROVED", "REJECTED"]);
@@ -317,6 +346,22 @@ export async function getProviderDocumentFile(idOrSlug: string, documentId: stri
     select: { id: true, type: true, title: true, fileUrl: true, storageKey: true, mimeType: true, fileSize: true, status: true },
   });
   if (!document) throw notFound("Document not found");
-  // fileUrl is only exposed on this permission-gated endpoint so reviewers can open the file.
+
+  // Managed private documents are served only through short-lived signed URLs.
+  if (isManagedStorageKey(document.storageKey)) {
+    const signed = await getStorageAdapter().getSignedDownloadUrl(document.storageKey);
+    return {
+      id: document.id,
+      type: document.type,
+      title: document.title,
+      storageKey: document.storageKey,
+      mimeType: document.mimeType,
+      fileSize: document.fileSize,
+      status: document.status,
+      downloadUrl: signed.url,
+      expiresAt: signed.expiresAt.toISOString(),
+    };
+  }
+
   return document;
 }

@@ -10,6 +10,8 @@ import {
   type FoodItemInput,
 } from "@/lib/provider/validation";
 import { FoodType, MealType, Prisma } from "@/generated/prisma/client";
+import { getStorageAdapter } from "@/lib/storage/adapter";
+import { isManagedStorageKey } from "@/lib/storage/validation";
 
 const foodItemSelect: Prisma.FoodItemSelect = {
   id: true,
@@ -360,7 +362,18 @@ export async function deleteFoodImage(
 ) {
   const business = await getOwnedBusiness(providerProfileId, idOrSlug);
   const item = await getOwnedFoodItem(business.id, itemIdOrSlug);
-  await getOwnedFoodImage(item.id, imageId);
-  await prisma.foodImage.delete({ where: { id: imageId } });
+  const existing = await prisma.foodImage.findFirst({
+    where: { id: imageId, foodItemId: item.id },
+    select: { id: true, storageKey: true },
+  });
+  if (!existing) throw notFound("Food image not found");
+  await prisma.foodImage.delete({ where: { id: existing.id } });
+  if (isManagedStorageKey(existing.storageKey)) {
+    try {
+      await getStorageAdapter().deleteObject(existing.storageKey);
+    } catch {
+      // Do not fail delete response if obsolete storage cleanup fails.
+    }
+  }
   return { ok: true };
 }

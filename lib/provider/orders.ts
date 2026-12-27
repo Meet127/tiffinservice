@@ -9,6 +9,7 @@ import {
 import { parsePageParams } from "@/lib/customer/validation";
 import { dateRangeParams, enumParam, searchString } from "@/lib/admin/shared";
 import { syncSubscriptionMealsForOrder } from "@/lib/subscriptions/service";
+import { notifyOrderStatusChanged } from "@/lib/notifications/events";
 
 const ORDER_STATUSES = new Set(Object.values(OrderStatus) as string[]);
 const FULFILLMENT_MODES = new Set(Object.values(FulfillmentMode) as string[]);
@@ -261,5 +262,11 @@ export async function updateProviderOrderStatus(
 
   // Keep linked subscription meals in sync with the order lifecycle.
   await syncSubscriptionMealsForOrder(order.id);
+  await notifyOrderStatusChanged({
+    orderId: order.id,
+    status,
+    actorRole: "PROVIDER",
+    note,
+  });
   return updated;
 }

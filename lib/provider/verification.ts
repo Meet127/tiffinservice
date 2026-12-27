@@ -3,6 +3,9 @@ import { badRequest, conflict, forbidden, notFound } from "@/lib/auth/errors";
 import { getOwnedBusiness } from "@/lib/provider/business";
 import { parseDocumentInput, parseDocumentUpdateInput } from "@/lib/provider/validation";
 import { DocumentType, ProviderDocumentStatus, ProviderVerificationStatus } from "@/generated/prisma/client";
+import { notifyProviderVerificationSubmitted } from "@/lib/notifications/events";
+import { getStorageAdapter } from "@/lib/storage/adapter";
+import { isManagedStorageKey } from "@/lib/storage/validation";
 
 const verificationSelect = {
   id: true,
@@ -77,7 +80,7 @@ export async function submitVerification(providerProfileId: string, idOrSlug: st
     throw badRequest("Business is already verified");
   }
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const verification = business.verification
       ? await tx.providerVerification.update({
           where: { id: business.verification.id },
@@ -108,6 +111,9 @@ export async function submitVerification(providerProfileId: string, idOrSlug: st
 
     return verification;
   });
+
+  await notifyProviderVerificationSubmitted(business.id, business.businessName);
+  return result;
 }
 
 export async function listDocuments(providerProfileId: string, idOrSlug: string) {
@@ -177,12 +183,19 @@ export async function deleteDocument(providerProfileId: string, idOrSlug: string
   await assertDocumentsEditable(business.id);
   const existing = await prisma.providerDocument.findFirst({
     where: { id: documentId, providerBusinessId: business.id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, storageKey: true },
   });
   if (!existing) throw notFound("Document not found");
   if (existing.status === ProviderDocumentStatus.APPROVED || existing.status === ProviderDocumentStatus.UNDER_REVIEW) {
     throw forbidden("Document cannot be deleted while under review or after approval");
   }
   await prisma.providerDocument.delete({ where: { id: existing.id } });
+  if (isManagedStorageKey(existing.storageKey)) {
+    try {
+      await getStorageAdapter().deleteObject(existing.storageKey);
+    } catch {
+      // Do not fail delete response if obsolete storage cleanup fails.
+    }
+  }
   return { ok: true };
 }

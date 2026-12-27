@@ -1496,6 +1496,9 @@ model Notification {
   title              String
   body               String
   link               String?
+  entityType         String?
+  entityId           String?
+  dedupeKey          String?          @unique
   readAt             DateTime?
   createdAt          DateTime         @default(now())
 
@@ -1504,6 +1507,8 @@ model Notification {
   providerBusiness ProviderBusiness?     @relation(fields: [providerBusinessId], references: [id], onDelete: SetNull)
 
   @@index([userId, readAt, createdAt])
+  @@index([userId, type, createdAt])
+  @@index([entityType, entityId])
   @@index([campaignId])
 }
 
